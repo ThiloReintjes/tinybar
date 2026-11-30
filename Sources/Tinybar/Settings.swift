@@ -47,7 +47,7 @@ final class Settings {
         didSet { if savesChanges { defaults.set(quietIncidents.levels, forKey: "quietIncidents") } }
     }
 
-    /// Extra login folders the user turned off, by name.
+    /// Extra login folders and CLIProxyAPI Accounts the user turned off, by id.
     private var loginFoldersOff: Set<String> {
         didSet { defaults.set(Array(loginFoldersOff), forKey: "loginFoldersOff") }
     }
@@ -114,7 +114,19 @@ final class Settings {
     }
 
     func setLoginFolder(_ folder: LoginFolder, enabled: Bool) {
-        if enabled { loginFoldersOff.remove(folder.id) } else { loginFoldersOff.insert(folder.id) }
+        setLogin(folder.id, enabled: enabled)
+    }
+
+    func isProxyLoginEnabled(_ login: ProxyLogin) -> Bool {
+        !loginFoldersOff.contains(login.id)
+    }
+
+    func setProxyLogin(_ login: ProxyLogin, enabled: Bool) {
+        setLogin(login.id, enabled: enabled)
+    }
+
+    private func setLogin(_ id: String, enabled: Bool) {
+        if enabled { loginFoldersOff.remove(id) } else { loginFoldersOff.insert(id) }
     }
 
     /// Login folders added anywhere on the Mac. Read afresh, as the user's agent may add one with

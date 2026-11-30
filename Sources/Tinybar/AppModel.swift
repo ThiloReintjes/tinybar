@@ -26,11 +26,16 @@ final class AppModel {
     private(set) var providers: [ProviderID: ProviderState] = [:]
     /// Keep Retry-After and the last attempt when a Provider is toggled off and on.
     private var disabledProviders: [ProviderID: ProviderState] = [:]
-    /// Each Provider's default login, an extra login folder's Account by folder, and claude-swap's.
-    /// They keep their last values when a fetch fails, and are merged into `providers`.
+    /// Each Account source keeps its last readings when a fetch fails. The results are merged into
+    /// `providers`.
     private var defaultLogins: [ProviderID: Account] = [:]
     private var folderAccounts: [LoginFolder: Account] = [:]
     private var folderBackoff: [LoginFolder: Date] = [:]
+    private var defaultFetchProviders: Set<ProviderID> = []
+    private var proxyAccounts: [ProviderID: [String: Account]] = [:]
+    private var proxyBackoff: [ProviderID: [String: (until: Date, generation: String)]] = [:]
+    private(set) var proxyScan = CLIProxyAPI.Scan()
+    private(set) var proxyUnreadable: [ProviderID: Set<URL>] = [:]
     private var swapAccounts: [Account] = []
     /// Other users the Copilot CLI or `gh` holds, and which of them holds each, by Account id.
     private var copilotUsers: [Account] = []
@@ -110,10 +115,11 @@ final class AppModel {
         let added = settings.addedLoginFolders
         loginFolders = LoginFolders.find(added: added)
         loginFolderNames = Self.names(of: loginFolders)
-        addedFoldersWithoutLogin = Self.withoutLogin(added, found: loginFolders)
+        addedFoldersWithoutLogin = withoutLogin(added)
         isClaudeSwapInstalled = ClaudeSwap.locate() != nil
         for (id, source) in sources
         where settings.isEnabled(id, detected: source.isConfigured() || loginFolders.contains { $0.provider == id }) {
+            defaultFetchProviders.insert(id)
             providers[id] = ProviderState()
         }
     }
@@ -210,16 +216,45 @@ final class AppModel {
         let now = Date()
         let swap = settings.readClaudeSwap ? ClaudeSwap.locate() : nil
         let added = settings.addedLoginFolders
-        (loginFolders, loginFolderNames, isClaudeSwapInstalled) = await Task.detached(priority: .utility) {
+        let previousProxyScan = proxyScan
+        let proxyCapable = [ProviderID.claude, .codex]
+        let previouslyProxyOnly = Set(providers.keys).subtracting(defaultFetchProviders)
+        let sources = self.sources
+        let needsDefaultDetection = proxyCapable.filter { id in
+            !allowsDefaultFallback(id) && settings.isEnabled(id, detected: true)
+        }
+        let discovery = await Task.detached(priority: .utility) {
             let found = LoginFolders.find(added: added)
-            return (found, Self.names(of: found), ClaudeSwap.locate() != nil)
+            let proxy = CLIProxyAPI.find(added: added, previous: previousProxyScan)
+            let relevant = previouslyProxyOnly.union(proxy.logins.map(\.provider))
+            // Detect the ordinary CLI login independently. Claude's check only reads Keychain
+            // attributes if there is no credentials file.
+            let defaults = needsDefaultDetection.filter { relevant.contains($0) && sources[$0]?.isConfigured() == true }
+            return (folders: found, names: Self.names(of: found), swapInstalled: ClaudeSwap.locate() != nil,
+                    proxy: proxy, defaults: Set(defaults))
         }.value
+        (loginFolders, loginFolderNames, isClaudeSwapInstalled, proxyScan) =
+            (discovery.folders, discovery.names, discovery.swapInstalled, discovery.proxy)
         // One removed while that ran stays removed.
         let stillAdded = Set(settings.addedLoginFolders.map(\.path))
         loginFolders.removeAll { $0.isAdded && !stillAdded.contains($0.url.standardizedFileURL.path) }
-        addedFoldersWithoutLogin = Self.withoutLogin(added.filter { stillAdded.contains($0.path) }, found: loginFolders)
-        // A folder found since launch can be a Provider's first login. One the user turned off stays off.
-        for id in Set(loginFolders.map(\.provider)) where providers[id] == nil && settings.isEnabled(id, detected: true) {
+        proxyScan.folders.removeAll { !$0.isDefault && !stillAdded.contains($0.url.path) }
+        reconcileProxyAccounts(now: now)
+        addedFoldersWithoutLogin = withoutLogin(settings.addedLoginFolders)
+        let folderProviders = Set(loginFolders.map(\.provider))
+        defaultFetchProviders.formUnion(folderProviders)
+        let proxyProviders = Set(proxyScan.logins.map(\.provider))
+        let defaultProviders = defaultFetchProviders.subtracting(proxyProviders).union(discovery.defaults)
+        for id in proxyCapable where !defaultProviders.contains(id) && !allowsDefaultFallback(id) {
+            // A missing login must stop taking precedence over its proxy reading.
+            defaultLogins[id] = nil
+            if !proxyProviders.contains(id), let state = providers.removeValue(forKey: id) {
+                disabledProviders[id] = state
+            }
+        }
+        // A login found since launch can be a Provider's first. One the user turned off stays off.
+        for id in folderProviders.union(proxyProviders).union(discovery.defaults)
+        where providers[id] == nil && settings.isEnabled(id, detected: true) {
             providers[id] = disabledProviders.removeValue(forKey: id) ?? ProviderState()
         }
         let folders = loginFolders.filter { settings.isLoginFolderEnabled($0) }
@@ -245,22 +280,30 @@ final class AppModel {
                 let waitingLogin = state.backoffLogin
                 // A Copilot user waiting out a rate limit isn't asked, in either role.
                 let copilotOnHold = id == .copilot ? Set(copilotBackoff.filter { $0.value > now }.keys) : []
-                group.addTask {
-                    let identity = source.identity()
-                    // A wait is for the login that was asked to. Switched to another, it doesn't apply.
-                    let asked = Self.loginID(id, identity)
-                    if waiting && asked == waitingLogin { return nil }
-                    // It still becomes the main login, Stale while it waits, with any reading it had.
-                    if copilotOnHold.contains(asked) { return .login(id, identity, .failure(.rateLimited(retryAfter: nil))) }
-                    if let cursor = source as? CursorProvider {
-                        return .login(id, identity, await Self.result { try await cursor.fetch(userInitiated: checkNow) })
+                if defaultProviders.contains(id) || allowsDefaultFallback(id) {
+                    group.addTask {
+                        let identity = source.identity()
+                        // A wait is for the login that was asked to. Switched to another, it doesn't apply.
+                        let asked = Self.loginID(id, identity)
+                        if waiting && asked == waitingLogin { return nil }
+                        // It still becomes the main login, Stale while it waits, with any reading it had.
+                        if copilotOnHold.contains(asked) { return .login(id, identity, .failure(.rateLimited(retryAfter: nil))) }
+                        if let cursor = source as? CursorProvider {
+                            return .login(id, identity, await Self.result { try await cursor.fetch(userInitiated: checkNow) })
+                        }
+                        return .login(id, identity, await Self.result { try await source.fetch() })
                     }
-                    return .login(id, identity, await Self.result { try await source.fetch() })
                 }
                 for folder in folders where folder.provider == id {
                     if let until = folderBackoff[folder], until > now { continue }
                     group.addTask {
                         .folder(folder, LoginFolders.account(for: folder), await Self.result { try await folder.source.fetch() })
+                    }
+                }
+                for login in proxyScan.logins where login.provider == id && shouldFetchProxy(login, folders: folders, now: now) {
+                    group.addTask {
+                        let reading = await login.fetchReading()
+                        return .proxy(login, reading.outcome, generation: reading.generation)
                     }
                 }
                 if id == .claude, let swap {
@@ -303,6 +346,41 @@ final class AppModel {
             }
         }
         return usageTask
+    }
+
+    /// Discovery of a proxy login alone doesn't opt into the CLI's subprocess or Keychain fallback.
+    private func allowsDefaultFallback(_ id: ProviderID) -> Bool {
+        Settings.isTurnedOn(id) || settings.isBrowserFallbackEnabled(id)
+    }
+
+    private func reconcileProxyAccounts(now: Date) {
+        proxyUnreadable = proxyScan.unreadable
+        var accounts: [ProviderID: [String: Account]] = [:]
+        var backoff: [ProviderID: [String: (until: Date, generation: String)]] = [:]
+        for login in proxyScan.logins {
+            let id = login.provider
+            if let wait = proxyBackoff[id]?[login.id], wait.generation == login.generation {
+                backoff[id, default: [:]][login.id] = wait
+            }
+            guard settings.isProxyLoginEnabled(login) else { continue }
+            accounts[id, default: [:]][login.id] = login.account(keeping: proxyAccounts[id]?[login.id], now: now)
+        }
+        proxyAccounts = accounts
+        proxyBackoff = backoff
+    }
+
+    private func shouldFetchProxy(_ login: ProxyLogin, folders: [LoginFolder], now: Date) -> Bool {
+        guard settings.isProxyLoginEnabled(login), !login.isUnreadable else { return false }
+        let id = login.provider
+        if let wait = proxyBackoff[id]?[login.id], login.waits(until: wait.until, forGeneration: wait.generation, now: now) {
+            return false
+        }
+        let accountID = login.identity.accountID
+        func hasReading(_ account: Account?) -> Bool {
+            account?.id == accountID && account?.error == nil && account?.snapshot != nil
+        }
+        return !hasReading(defaultLogins[id])
+            && !folders.contains { $0.provider == id && hasReading(folderAccounts[$0]) }
     }
 
     /// Reads the status pages of the enabled subscriptions that have one. A page that can't be
@@ -359,6 +437,7 @@ final class AppModel {
     private enum Fetched: Sendable {
         case login(ProviderID, LoginIdentity?, Result<ProviderSnapshot, ProviderError>)
         case folder(LoginFolder, Account, Result<ProviderSnapshot, ProviderError>)
+        case proxy(ProxyLogin, Result<ProviderSnapshot, ProviderError>, generation: String?)
         case swap(Result<[Account], ProviderError>)
         case copilotUsers([(Account, String)], asked: Set<String>)
     }
@@ -402,6 +481,17 @@ final class AppModel {
             folderAccounts[folder] = updated(found, last: folderAccounts[folder], with: outcome)
             folderBackoff[folder] = retryDate(after: outcome)
             rebuild(folder.provider)
+        case let .proxy(login, outcome, generation):
+            let id = login.provider
+            guard settings.isProxyLoginEnabled(login), proxyScan.logins.contains(login) else { break }
+            let last = proxyAccounts[id]?[login.id]
+            proxyAccounts[id, default: [:]][login.id] = updated(login.account(), last: last, with: outcome)
+            let retry = retryDate(after: outcome)
+            proxyBackoff[id, default: [:]][login.id] = generation.flatMap { generation in retry.map { ($0, generation) } }
+            if case .failure(CLIProxyAPI.unreadableLogin) = outcome {
+                proxyUnreadable[id, default: []].insert(login.file)
+            }
+            rebuild(id)
         case let .swap(outcome):
             guard settings.readClaudeSwap else { break }
             switch outcome {
@@ -481,7 +571,8 @@ final class AppModel {
         default: []
         }
         let folders = loginFolders.filter { $0.provider == id }.compactMap { folderAccounts[$0] }
-        let accounts = AccountRoster.merge(main.map { [$0] } ?? [], folders, rows)
+        let proxy = proxyScan.logins.filter { $0.provider == id }.compactMap { proxyAccounts[id]?[$0.id] }
+        let accounts = AccountRoster.merge(main.map { [$0] } ?? [], folders, proxy, rows)
         let pool = Pool(provider: id, accounts: accounts)
         guard var state = providers[id] ?? disabledProviders[id] else { return }
         state.snapshot = pool.snapshot
@@ -724,11 +815,20 @@ final class AppModel {
         Task { await refresh(force: true) }
     }
 
+    func setProxyLogin(_ login: ProxyLogin, enabled: Bool) {
+        settings.setProxyLogin(login, enabled: enabled)
+        if !enabled {
+            proxyAccounts[login.provider]?[login.id] = nil
+            rebuild(login.provider)
+        }
+        Task { await refresh(force: true) }
+    }
+
     /// Adds a login folder from anywhere on the Mac. One already read for one CLI is kept too, as it
     /// may hold another's login: a folder is never read twice for the same CLI.
     func addLoginFolder(_ url: URL) {
         settings.addLoginFolder(url)
-        addedFoldersWithoutLogin = Self.withoutLogin(settings.addedLoginFolders, found: loginFolders)
+        addedFoldersWithoutLogin = withoutLogin(settings.addedLoginFolders)
         Task { await refresh(force: true) }
     }
 
@@ -749,6 +849,13 @@ final class AppModel {
             folderAccounts[folder] = nil
             rebuild(folder.provider)
         }
+        if proxyScan.folders.contains(where: { !$0.isDefault && $0.url.path == path }) {
+            proxyScan.folders.removeAll { !$0.isDefault && $0.url.path == path }
+            reconcileProxyAccounts(now: Date())
+            rebuild(.claude)
+            rebuild(.codex)
+            Task { await refresh(force: true) }
+        }
     }
 
     /// The default login's email, once read.
@@ -760,8 +867,8 @@ final class AppModel {
         Dictionary(uniqueKeysWithValues: folders.map { ($0, LoginFolders.account(for: $0).name) })
     }
 
-    private nonisolated static func withoutLogin(_ added: [URL], found: [LoginFolder]) -> [URL] {
-        let read = Set(found.map { $0.url.standardizedFileURL.path })
+    private func withoutLogin(_ added: [URL]) -> [URL] {
+        let read = Set(loginFolders.map { $0.url.standardizedFileURL.path } + proxyScan.folders.map { $0.url.path })
         return added.filter { !read.contains($0.path) }
     }
 

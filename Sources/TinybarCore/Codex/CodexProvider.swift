@@ -27,10 +27,10 @@ public struct CodexProvider: UsageProvider {
     }
 
     public func fetch() async throws -> ProviderSnapshot {
-        if home != nil { return try await fetch(with: CodexCredentials.load(from: authFile), source: .cli) }
+        if home != nil { return try await Self.fetch(with: CodexCredentials.load(from: authFile), source: .cli, session: session) }
         var lastError: ProviderError
         do {
-            return try await fetch(with: CodexCredentials.load(), source: .cli)
+            return try await Self.fetch(with: CodexCredentials.load(), source: .cli, session: session)
         } catch let error as ProviderError {
             // Only a login problem is worth a fallback; rate limits and network errors would
             // hit the same backend again.
@@ -47,7 +47,7 @@ public struct CodexProvider: UsageProvider {
         {
             do {
                 let creds = try await ChatGPTWebSession.accessToken(cookies: found.cookies, session: session)
-                return try await fetch(with: creds, source: .browser)
+                return try await Self.fetch(with: creds, source: .browser, session: session)
             } catch let error as ProviderError {
                 lastError = error
             }
@@ -55,7 +55,7 @@ public struct CodexProvider: UsageProvider {
         throw lastError
     }
 
-    private func fetch(with creds: CodexCredentials, source: DataSource) async throws -> ProviderSnapshot {
+    static func fetch(with creds: CodexCredentials, source: DataSource, session: URLSession) async throws -> ProviderSnapshot {
         async let usage = CodexUsageAPI.fetchUsage(creds, session: session)
         async let banked = try? CodexUsageAPI.fetchBankedResets(creds, session: session)
         var snapshot = try await CodexUsageAPI.snapshot(from: usage, bankedResets: banked)
