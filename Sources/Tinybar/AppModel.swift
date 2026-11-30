@@ -508,8 +508,9 @@ final class AppModel {
         if !historyImportFailed {
             let firstImport = !((try? await store.hasCompletedInitialImport()) ?? false)
             var jobs: [HistoryImport.Job] = []
+            if !((try? await store.hasRepairedWorktreeProjects()) ?? true) { jobs.append(.repairWorktreeProjects) }
             if firstImport {
-                jobs = [.importHistory]
+                jobs.append(.importHistory)
             } else {
                 if !((try? await store.hasCompletedStatsBackfill()) ?? true) { jobs.append(.backfillStats) }
                 if !((try? await store.hasCompletedLongContextBackfill()) ?? true) { jobs.append(.backfillLongContext) }
@@ -526,7 +527,7 @@ final class AppModel {
                 importProgress = nil
                 if !succeeded {
                     historyImportFailed = true
-                    initialImportFailed = job == .importHistory
+                    initialImportFailed = firstImport
                     break
                 }
             }

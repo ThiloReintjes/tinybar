@@ -3,17 +3,18 @@ import TinybarCore
 
 /// Runs heavy one-off reads of the whole history in a child copy of this executable.
 enum HistoryImport {
-    enum Job: String {
+    enum Job: String, CaseIterable {
         case importHistory = "--import-history"
         case backfillStats = "--backfill-stats"
         case backfillLongContext = "--backfill-long-context"
         case importOpenCode = "--import-opencode"
         case importLogFolders = "--import-log-folders"
+        case repairWorktreeProjects = "--repair-worktree-projects"
     }
 
     /// Child side: ingest everything, printing "done/total" lines. Called before the app starts.
     static func runChildIfRequested() {
-        guard let job = [Job.importHistory, .backfillStats, .backfillLongContext, .importOpenCode, .importLogFolders].first(where: { CommandLine.arguments.contains($0.rawValue) })
+        guard let job = Job.allCases.first(where: { CommandLine.arguments.contains($0.rawValue) })
         else { return }
         Task.detached(priority: .utility) {
             do {
@@ -46,6 +47,8 @@ enum HistoryImport {
                     let roots = UsageStore.codexRoots + UsageStore.claudeRoots
                     _ = try await store.ingestAll(progress: report)
                     try await store.markLogRootsRead(roots)
+                case .repairWorktreeProjects:
+                    try await store.repairWorktreeProjects(progress: report)
                 }
                 exit(0)
             } catch {

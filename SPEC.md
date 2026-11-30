@@ -254,7 +254,9 @@ Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored
 - Walk up from the record's working directory to the nearest folder containing `.git`.
 - A Worktree (`.git` file pointing into another repo) is attributed to its main repository.
 - Projects are identified by repo root path and displayed by folder name.
-- If the path no longer exists, use its last path component.
+- A deleted agent worktree (`~/.t3/worktrees/<repo>/<id>`, `~/.codex/worktrees/<id>/<repo>`) is attributed to `<repo>` by name. A T3 scratch folder (`~/.t3/scratch/…`) has no Project.
+- Otherwise, if the path no longer exists, use its last path component.
+- A one-time repair replays the available Claude and Codex logs up to their saved offsets. It moves usage filed under a deleted worktree's folder name to its repo, or under a T3 scratch folder name to "No project". It uses Claude message IDs while they are kept. Other daily totals move when the replay matches the stored day-by-day counts for the Provider, model and folder name, and identifies one destination for that day. The repair preserves a legacy total if usage already under the destination could account for the same replay.
 - If no repository is found, file it under "No project".
 - Cache path→project lookups in memory.
 

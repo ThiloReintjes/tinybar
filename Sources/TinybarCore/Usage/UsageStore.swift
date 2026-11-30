@@ -35,11 +35,15 @@ public struct DailyStat: Sendable, Hashable {
 /// Persistent store of daily token totals plus per-file read cursors, so history survives CLIs
 /// deleting their logs and each ingest only reads appended bytes.
 public actor UsageStore {
-    private let db: SQLiteDB
-    private let projects = ProjectResolver()
+    let db: SQLiteDB
+    let projects: ProjectResolver
     private static let schemaVersion: Int64 = 9
 
     public init(path: URL = Paths.appSupport.appendingPathComponent("usage.sqlite")) throws {
+        try self.init(path: path, projects: ProjectResolver())
+    }
+
+    init(path: URL, projects: ProjectResolver) throws {
         let db = try SQLiteDB(path: path.path)
         try db.transaction {
             try Self.migrate(db)
@@ -47,6 +51,7 @@ public actor UsageStore {
             try Self.armBackfill(db, key: "long_context_backfill", codexOnly: true)
         }
         self.db = db
+        self.projects = projects
     }
 
     private static func migrate(_ db: SQLiteDB) throws {
@@ -111,7 +116,8 @@ public actor UsageStore {
         }
         try db.exec(claudeMessageSchema + statSchema + longContextSchema)
         try db.exec("""
-        INSERT OR REPLACE INTO meta (key, value) VALUES ('long_context_backfill', 'done'), ('opencode_import', 'done');
+        INSERT OR REPLACE INTO meta (key, value)
+        VALUES ('long_context_backfill', 'done'), ('opencode_import', 'done'), ('worktree_projects', 'done');
         CREATE TABLE IF NOT EXISTS daily_usage (
             day TEXT NOT NULL,
             provider TEXT NOT NULL,
@@ -814,7 +820,7 @@ public actor UsageStore {
         }
     }
 
-    private func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
+    func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_usage (day, provider, model, project, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -841,7 +847,7 @@ public actor UsageStore {
         return TokenCounts(input: values[0], output: values[1], cacheWrite: values[2], cacheRead: values[3])
     }
 
-    private func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
+    func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_long_context (day, provider, model, project, band, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
