@@ -82,8 +82,22 @@ private final class RedirectFixture: URLProtocol, @unchecked Sendable {
     #expect(try files.map { try Data(contentsOf: $0) } == contents)
     #expect(try files.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } == mtimes)
 
+    // A snapshot works with only the database and WAL. SQLite may create a shared-memory
+    // sidecar while opening them, but it must do so in Tinybar's temporary directory.
+    let cursor = root.appendingPathComponent("state.vscdb")
+    let wal = URL(fileURLWithPath: cursor.path + "-wal")
+    try FileManager.default.copyItem(at: db, to: cursor)
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: db.path + "-wal"), to: wal)
+    let cursorFiles = [cursor, wal]
+    let cursorContents = try cursorFiles.map { try Data(contentsOf: $0) }
+    let cursorMtimes = try cursorFiles.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+    #expect(CursorAppAuth.storedAccessToken(db: cursor) == "synthetic")
+    #expect(!FileManager.default.fileExists(atPath: cursor.path + "-shm"))
+    #expect(try cursorFiles.map { try Data(contentsOf: $0) } == cursorContents)
+    #expect(try cursorFiles.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } == cursorMtimes)
+
     var temporary: URL?
-    let _: Int? = CredentialDatabase.read(db) { handle in
+    let _: Int? = CredentialDatabase.read(cursor, cloneFirst: true) { handle in
         let path = String(cString: sqlite3_db_filename(handle, "main"))
         let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
         temporary = directory
@@ -93,6 +107,25 @@ private final class RedirectFixture: URLProtocol, @unchecked Sendable {
     }
     #expect(temporary != nil)
     #expect(!FileManager.default.fileExists(atPath: temporary!.path))
+}
+
+@Test func cursorSnapshotCopyRejectsGrowthAndCapsBytesWritten() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("state.vscdb-wal")
+    let copy = root.appendingPathComponent("snapshot.sqlite-wal")
+    let bytes = Data("beforeafter".utf8)
+    try bytes.write(to: source)
+
+    #expect(!CredentialDatabase.copySnapshotFile(source, to: copy, size: 64 * 1024 * 1024 + 1))
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+    #expect(!CredentialDatabase.copySnapshotFile(source, to: copy, size: 6))
+    #expect(try Data(contentsOf: copy) == bytes.prefix(6))
+
+    try FileManager.default.removeItem(at: copy)
+    #expect(CredentialDatabase.copySnapshotFile(source, to: copy, size: Int64(bytes.count)))
+    #expect(try Data(contentsOf: copy) == bytes)
 }
 
 @Test func retryAfterAcceptsSecondsAndHTTPDates() {

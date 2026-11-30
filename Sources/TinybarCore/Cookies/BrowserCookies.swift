@@ -1,5 +1,7 @@
 import CommonCrypto
+import Darwin
 import Foundation
+import Security
 import SQLite3
 
 /// Reads session cookies from local browsers for the opt-in browser fallback (SPEC §4).
@@ -143,20 +145,13 @@ public enum BrowserCookies {
         Dictionary(rows.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// Cached per browser for the app's lifetime, so macOS asks at most once per launch
-    /// (and never again after "Always Allow").
-    nonisolated(unsafe) private static var keyCache: [String: Data] = [:]
-    private static let keyLock = NSLock()
-
     static func decrypt(_ rows: [Row], browser: Browser, db: URL) -> [String: String]? {
         guard let key = key(for: browser) else { return nil }
         let stripsHostHash = metaVersion(db: db) >= 24
         var out: [String: String] = [:]
         for row in rows {
             if !row.value.isEmpty { out[row.name] = row.value; continue }
-            guard row.encrypted.count > 3, row.encrypted.prefix(3) == Data("v10".utf8),
-                  var plain = aes128CBCDecrypt(row.encrypted.dropFirst(3), key: key)
-            else { continue }
+            guard var plain = SafeStorage.decrypt(row.encrypted, key: key) else { continue }
             // Newer Chromium prefixes the plaintext with SHA256(host_key).
             if stripsHostHash, plain.count >= 32 { plain = plain.dropFirst(32) }
             if let s = String(data: plain, encoding: .utf8) { out[row.name] = s }
@@ -164,14 +159,58 @@ public enum BrowserCookies {
         return out
     }
 
-    static func key(for browser: Browser, readPassword: (String, String) -> Data? = keychainPassword) -> Data? {
+    static func key(for browser: Browser, readPassword: (String, String) -> Data? = SafeStorage.keychainPassword) -> Data? {
         guard let service = browser.keychainService, let account = browser.keychainAccount else { return nil }
-        keyLock.lock(); defer { keyLock.unlock() }
-        if let cached = keyCache[service] { return cached.isEmpty ? nil : cached }
-        // Remember denial/cancellation too: a poll must never immediately ask again.
-        keyCache[service] = Data()
-        guard let password = readPassword(service, account) else { return nil }
+        return SafeStorage.key(service: service, account: account, readPassword: readPassword)
+    }
+}
 
+/// Electron and Chromium use the same macOS Safe Storage envelope and key derivation.
+enum SafeStorage {
+    private static let version = Data("v10".utf8)
+
+    fileprivate struct Identity: Hashable {
+        let service: String
+        let account: String
+    }
+
+    /// Cache each item's key or denial so macOS asks at most once per item per launch.
+    final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys: [Identity: Data] = [:]
+
+        fileprivate func key(for identity: Identity, derive: () -> Data?) -> Data? {
+            lock.withLock {
+                if let cached = keys[identity] { return cached.isEmpty ? nil : cached }
+                let key = derive()
+                keys[identity] = key ?? Data()
+                return key
+            }
+        }
+    }
+
+    static let shared = Cache()
+
+    static func validEnvelope(_ data: Data) -> Bool {
+        let length = data.count - version.count
+        return length > 0 && length.isMultiple(of: kCCBlockSizeAES128) && data.starts(with: version)
+    }
+
+    static func decrypt(_ envelope: Data, key: Data) -> Data? {
+        guard validEnvelope(envelope) else { return nil }
+        return aes128CBCDecrypt(envelope.dropFirst(version.count), key: key)
+    }
+
+    static func key(
+        service: String, account: String, readPassword: (String, String) -> Data?, cache: Cache = shared
+    ) -> Data? {
+        cache.key(for: Identity(service: service, account: account)) {
+            guard let password = readPassword(service, account) else { return nil }
+            return deriveKey(password)
+        }
+    }
+
+    private static func deriveKey(_ password: Data) -> Data? {
         var derived = Data(count: kCCKeySizeAES128)
         let salt = Data("saltysalt".utf8)
         let status = derived.withUnsafeMutableBytes { out in
@@ -186,12 +225,10 @@ public enum BrowserCookies {
                 }
             }
         }
-        guard status == kCCSuccess else { return nil }
-        keyCache[service] = derived
-        return derived
+        return status == kCCSuccess ? derived : nil
     }
 
-    private static func keychainPassword(service: String, account: String) -> Data? {
+    static func keychainPassword(service: String, account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -228,23 +265,27 @@ public enum BrowserCookies {
     }
 }
 
-/// Opening a live WAL database even read-only can write its shared-memory sidecar. Read immutable
-/// without a WAL; otherwise let SQLite recover a private copy and remove it immediately afterward.
+/// Opening a live WAL database even read-only can write its shared-memory sidecar.
 enum CredentialDatabase {
-    static func read<T>(_ db: URL, _ body: (OpaquePointer) -> T?) -> T? {
+    static func read<T>(_ db: URL, cloneFirst: Bool = false, _ body: (OpaquePointer) -> T?) -> T? {
         let fm = FileManager.default
         var directory: URL?
         defer { if let directory { try? fm.removeItem(at: directory) } }
         var source = db
-        let hasWAL = fm.fileExists(atPath: db.path + "-wal")
-        if hasWAL {
+        var hasWAL = fm.fileExists(atPath: db.path + "-wal")
+        if cloneFirst || hasWAL {
             let temp = fm.temporaryDirectory.appendingPathComponent("tinybar-credentials-\(UUID().uuidString)")
-            directory = temp
             do {
                 try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                directory = temp
                 source = temp.appendingPathComponent("snapshot.sqlite")
-                try fm.copyItem(at: db, to: source)
-                try fm.copyItem(at: URL(fileURLWithPath: db.path + "-wal"), to: URL(fileURLWithPath: source.path + "-wal"))
+                if cloneFirst {
+                    guard let snapshotHasWAL = snapshot(db, to: source) else { return nil }
+                    hasWAL = snapshotHasWAL
+                } else {
+                    try fm.copyItem(at: db, to: source)
+                    try fm.copyItem(at: wal(for: db), to: wal(for: source))
+                }
             } catch { return nil }
         }
         let path = source.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? source.path
@@ -257,6 +298,93 @@ enum CredentialDatabase {
         defer { sqlite3_close_v2(handle) }
         sqlite3_busy_timeout(handle, 500)
         return body(handle)
+    }
+
+    private static func wal(for db: URL) -> URL { URL(fileURLWithPath: db.path + "-wal") }
+
+    private struct FileStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let seconds: Int
+        let nanoseconds: Int
+
+        init(_ file: stat) {
+            device = file.st_dev
+            inode = file.st_ino
+            size = file.st_size
+            seconds = file.st_mtimespec.tv_sec
+            nanoseconds = file.st_mtimespec.tv_nsec
+        }
+    }
+
+    private struct SnapshotStamp: Equatable {
+        let database: FileStamp
+        let wal: FileStamp?
+
+        init?(_ db: URL) {
+            var file = stat()
+            guard lstat(db.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG else { return nil }
+            database = FileStamp(file)
+            if lstat(CredentialDatabase.wal(for: db).path, &file) == 0 {
+                guard file.st_mode & S_IFMT == S_IFREG else { return nil }
+                wal = FileStamp(file)
+            } else {
+                guard errno == ENOENT else { return nil }
+                wal = nil
+            }
+        }
+    }
+
+    /// Clone both files and verify that no writer replaced or changed either during the copy.
+    /// A WAL appearing or disappearing also invalidates the pair. Retry once.
+    private static func snapshot(_ db: URL, to copy: URL) -> Bool? {
+        let db = db.resolvingSymlinksInPath()
+        let copiedWAL = wal(for: copy)
+        for _ in 0..<2 {
+            if let before = SnapshotStamp(db),
+               clone(db, to: copy, size: before.database.size),
+               before.wal.map({ clone(wal(for: db), to: copiedWAL, size: $0.size) }) ?? true,
+               before == SnapshotStamp(db) {
+                return before.wal != nil
+            }
+            try? FileManager.default.removeItem(at: copy)
+            try? FileManager.default.removeItem(at: copiedWAL)
+        }
+        return nil
+    }
+
+    private static func clone(_ source: URL, to copy: URL, size: off_t) -> Bool {
+        guard clonefile(source.path, copy.path, UInt32(CLONE_NOFOLLOW)) == 0 else {
+            return copySnapshotFile(source, to: copy, size: size)
+        }
+        var file = stat()
+        return lstat(copy.path, &file) == 0 && file.st_mode & S_IFMT == S_IFREG && file.st_size == size
+    }
+
+    /// Keep the copy bounded even if the source grows after its size was sampled.
+    static func copySnapshotFile(_ source: URL, to copy: URL, size: off_t) -> Bool {
+        guard (0...64 * 1024 * 1024).contains(size) else { return false }
+        let inputFD = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard inputFD >= 0 else { return false }
+        let input = FileHandle(fileDescriptor: inputFD, closeOnDealloc: true)
+        defer { try? input.close() }
+        var file = stat()
+        guard fstat(inputFD, &file) == 0, file.st_mode & S_IFMT == S_IFREG else { return false }
+
+        let outputFD = open(copy.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard outputFD >= 0 else { return false }
+        let output = FileHandle(fileDescriptor: outputFD, closeOnDealloc: true)
+        defer { try? output.close() }
+        do {
+            var remaining = Int(size)
+            while remaining > 0 {
+                guard let chunk = try input.read(upToCount: min(remaining, 1024 * 1024)), !chunk.isEmpty else { return false }
+                try output.write(contentsOf: chunk)
+                remaining -= chunk.count
+            }
+            return try input.read(upToCount: 1)?.isEmpty ?? true
+        } catch { return false }
     }
 }
 

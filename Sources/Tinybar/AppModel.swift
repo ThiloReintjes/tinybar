@@ -98,7 +98,7 @@ final class AppModel {
             .claude: ClaudeProvider(allowBrowser: { browserFlags.isEnabled(.claude) }),
             .codex: CodexProvider(allowBrowser: { browserFlags.isEnabled(.codex) }),
             .gemini: GeminiProvider(),
-            .cursor: CursorProvider(),
+            .cursor: CursorProvider(isOptedIn: { Settings.isTurnedOn(.cursor) }),
             .opencode: OpenCodeProvider(),
             .copilot: CopilotProvider(isOptedIn: { Settings.isTurnedOn(.copilot) }),
             .grok: GrokProvider(),
@@ -175,7 +175,7 @@ final class AppModel {
 
     // MARK: Refresh
 
-    /// Popover opened or refresh clicked: refresh, throttled to once per minute per Provider.
+    /// Popover opened: refresh, throttled to once per minute per Provider.
     func refreshOnOpen() {
         Task { await refresh(force: false, throttle: Self.openThrottle) }
     }
@@ -234,7 +234,12 @@ final class AppModel {
             for id in enabledProviders {
                 guard let source = sources[id] else { continue }
                 let state = providers[id] ?? ProviderState()
-                if !force, throttle > 0, let last = state.lastAttempt, now.timeIntervalSince(last) < throttle { continue }
+                // Retrying after the consent hint can proceed immediately. The earlier attempt
+                // did not contact Cursor, and the same backoff check still applies.
+                let retryingCursorLogin = id == .cursor && state.error == CursorProvider.keychainConsentRequired
+                    && (checkNow || Settings.isTurnedOn(.cursor))
+                if !force, !retryingCursorLogin, throttle > 0,
+                   let last = state.lastAttempt, now.timeIntervalSince(last) < throttle { continue }
                 providers[id, default: ProviderState()].lastAttempt = now
                 let waiting = state.backoffUntil.map { $0 > now } ?? false
                 let waitingLogin = state.backoffLogin
@@ -247,6 +252,9 @@ final class AppModel {
                     if waiting && asked == waitingLogin { return nil }
                     // It still becomes the main login, Stale while it waits, with any reading it had.
                     if copilotOnHold.contains(asked) { return .login(id, identity, .failure(.rateLimited(retryAfter: nil))) }
+                    if let cursor = source as? CursorProvider {
+                        return .login(id, identity, await Self.result { try await cursor.fetch(userInitiated: checkNow) })
+                    }
                     return .login(id, identity, await Self.result { try await source.fetch() })
                 }
                 for folder in folders where folder.provider == id {
