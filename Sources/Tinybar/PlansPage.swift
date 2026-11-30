@@ -33,15 +33,16 @@ private enum TaskUnit {
 /// click away.
 struct PlansPage: View {
     let plans: [PlanRow]
+    let recentUsage: [ProviderID: UsageSummary]
     let palette: StatsPalette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if plans.isEmpty {
+            if plans.isEmpty && recentUsage.isEmpty {
                 Text("Plans show here once you've used Claude Code or Codex this month.")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.ink2)
-            } else {
+            } else if !plans.isEmpty {
                 HStack(alignment: .top, spacing: 64) {
                     ForEach(plans) { PlanColumn(plan: $0, palette: palette) }
                     if plans.count == 1 { Color.clear.frame(maxWidth: .infinity) }
@@ -52,14 +53,34 @@ struct PlansPage: View {
                     ModelComparison(points: points, unit: unit, palette: palette).padding(.top, 26)
                 }
             }
-            Spacer(minLength: 0)
-            HStack {
-                Text("Filled marks are models you used in the last 7 days. A task is one benchmark job, not one of yours.")
-                Spacer()
-                InfoButton(plans: plans, palette: palette)
+            if !plans.isEmpty { Spacer(minLength: 0) }
+            if !recentUsage.isEmpty {
+                HStack(spacing: 20) {
+                    SectionTitle(text: "Last 7 days", palette: palette)
+                    ForEach(recentUsage.keys.sorted(), id: \.self) { id in
+                        if let usage = recentUsage[id] {
+                            HStack(spacing: 5) {
+                                ProviderMark(provider: id, palette: palette).frame(width: 8, height: 8)
+                                Text(id.displayName).fontWeight(.semibold)
+                                Text("\(Format.tokens(usage.totalTokens)) tokens · \(StatsText.cost(usage.cost, partial: usage.hasUnpriced))")
+                                    .foregroundStyle(palette.ink2)
+                            }
+                            .font(.system(size: 12))
+                        }
+                    }
+                }
+                .padding(.bottom, 12)
             }
-            .font(.system(size: 11))
-            .foregroundStyle(palette.ink2)
+            if plans.isEmpty { Spacer(minLength: 0) }
+            if !plans.isEmpty {
+                HStack {
+                    Text("Filled marks are models you used in the last 7 days. A task is one benchmark job, not one of yours.")
+                    Spacer()
+                    InfoButton(plans: plans, palette: palette)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(palette.ink2)
+            }
         }
     }
 }

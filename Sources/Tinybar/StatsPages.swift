@@ -71,19 +71,14 @@ struct SplitNumber: View {
     var body: some View {
         let number = value.formatted(.number)
         let size = min(96, TokensHero.fontSize(max(sizedTo, value).formatted(.number), width: width))
-        let claude = TokensHero.split(number, share: Double(byProvider[.claude] ?? 0) / Double(max(value, 1)))
+        let stops = TokensHero.colorStops(number, counts: byProvider, palette: palette)
         VStack(alignment: .leading, spacing: 2) {
             Text(number)
                 .font(.system(size: size, weight: .heavy).width(.compressed))
                 .tracking(-size * 0.01)
                 .lineLimit(1)
                 .foregroundStyle(LinearGradient(
-                    stops: [
-                        .init(color: palette.claude, location: 0),
-                        .init(color: palette.claude, location: claude),
-                        .init(color: palette.ink, location: claude),
-                        .init(color: palette.ink, location: 1),
-                    ],
+                    stops: stops,
                     startPoint: .leading, endPoint: .trailing))
                 .fixedSize()
                 .contentTransition(.numericText())
@@ -100,7 +95,7 @@ struct SplitNumber: View {
                         Text("\(ModelName.display(model.name)) only")
                     }
                 } else {
-                    ForEach([ProviderID.claude, .codex], id: \.self) { id in
+                    ForEach(ProviderID.allCases, id: \.self) { id in
                         if let t = byProvider[id], t > 0 {
                         HStack(spacing: 5) {
                             Circle().fill(palette.color(id)).frame(width: 7, height: 7)
@@ -181,12 +176,12 @@ struct RankedChart: View {
     var body: some View {
         let ranked = metric.ranked(summary.models)
         let picked = summary.model
-        let pickedHere = picked.map { p in ranked.contains { $0.model.name == p } } ?? false
+        let pickedHere = picked.map { p in ranked.contains { $0.model.matches(p) } } ?? false
         let missing = pickedHere ? nil : summary.pickedModel
         var shown = Array(ranked.prefix(max(rows - (missing == nil ? 0 : 1), 0)))
         // A picked model below the top rows takes the last one.
-        if let picked, pickedHere, !shown.contains(where: { $0.model.name == picked }),
-           let entry = ranked.first(where: { $0.model.name == picked }), !shown.isEmpty
+        if let picked, pickedHere, !shown.contains(where: { $0.model.matches(picked) }),
+           let entry = ranked.first(where: { $0.model.matches(picked) }), !shown.isEmpty
         {
             shown[shown.count - 1] = entry
         }
@@ -196,7 +191,7 @@ struct RankedChart: View {
                 .statsTip(StatsTip(id: "chart:\(metric.rawValue)", title: title, note: note))
                 .padding(.bottom, 2)
             ForEach(Array(shown.enumerated()), id: \.element.model.id) { _, entry in
-                row(entry.model, entry.value, top: top, dimmed: pickedHere && entry.model.name != picked)
+                row(entry.model, entry.value, top: top, dimmed: pickedHere && !entry.model.matches(picked))
             }
             ForEach(shown.count..<rows, id: \.self) { i in
                 if i == rows - 1, let missing {
@@ -218,7 +213,7 @@ struct RankedChart: View {
     private func row(_ m: StatsSummary.Model, _ value: Double, top: Double, dimmed: Bool) -> some View {
         let color = palette.color(m.provider)
         let python = metric.pythonPart(m)
-        let isPicked = summary.model == m.name
+        let isPicked = m.matches(summary.model)
         let id = "rank:\(metric.rawValue):\(m.name)"
         let label = HStack(spacing: 6) {
             Circle().fill(color).frame(width: 6, height: 6)
@@ -257,7 +252,7 @@ struct RankedChart: View {
         }
         .padding(.horizontal, -5)
         if let pick {
-            Button { pick(m.name) } label: { label.contentShape(Rectangle()) }
+            Button { pick(m.id) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .statsTip(StatsTip(
                     id: id, title: ModelName.display(m.name),
@@ -282,7 +277,7 @@ private struct UnrankedModelRow: View {
             Text("too little data").font(.system(size: 11)).foregroundStyle(palette.ink3)
         }
         if let pick {
-            Button { pick(model.name) } label: { label.contentShape(Rectangle()) }
+            Button { pick(model.id) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .help("Click to show all models again.")
         } else {
@@ -292,7 +287,7 @@ private struct UnrankedModelRow: View {
 }
 
 extension StatsSummary {
-    var pickedModel: Model? { model.flatMap { m in models.first { $0.name == m } } }
+    var pickedModel: Model? { model.flatMap { m in models.first { $0.matches(m) } } }
 }
 
 enum StatsFormat {
@@ -450,6 +445,8 @@ private struct Programs: View {
 struct ModelsPage: View {
     let summary: StatsSummary
     let palette: StatsPalette
+    @Environment(\.statsPick) private var pick
+    @State private var showsHistoryModels = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -489,6 +486,32 @@ struct ModelsPage: View {
                 }
             }
             Spacer(minLength: 0)
+            let models = summary.models.filter { !$0.provider.hasActivity }
+            let byProvider = Dictionary(grouping: models, by: \.provider)
+            if !models.isEmpty {
+                HStack(spacing: 16) {
+                    SectionTitle(text: "Token history", palette: palette)
+                    ForEach(byProvider.keys.sorted(), id: \.self) { provider in
+                        ForEach(Array(byProvider[provider, default: []].prefix(2))) { model in
+                            TokenOnlyModel(model: model, palette: palette)
+                        }
+                    }
+                    if let pick, byProvider.values.contains(where: { $0.count > 2 }) {
+                        Button("All \(models.count)") { showsHistoryModels = true }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.ink2)
+                            .help("Every model with token history only")
+                            .popover(isPresented: $showsHistoryModels, arrowEdge: .top) {
+                                AllModels(models: models, picked: summary.model) { id in
+                                    showsHistoryModels = false
+                                    pick(id)
+                                }
+                            }
+                    }
+                }
+                .padding(.bottom, 8)
+            }
             Text("Speed compares best within one provider: Codex starts its clock before the first token. Models show up in a chart once they have 10 prompts or 50 responses in this range.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(palette.ink3)
@@ -502,6 +525,28 @@ struct ModelsPage: View {
     {
         RankedChart(title: title, metric: metric, summary: summary, palette: palette, rows: 9, note: note, format: format, detail: detail)
             .frame(width: 272, alignment: .topLeading)
+    }
+}
+
+/// A model with token history and no Activity counters.
+private struct TokenOnlyModel: View {
+    let model: StatsSummary.Model
+    let palette: StatsPalette
+    @Environment(\.statsPick) private var pick
+
+    var body: some View {
+        let label = Label {
+            Text("\(ModelName.display(model.name))  ·  \(Format.tokens(model.tokens)) tokens")
+                .lineLimit(1)
+        } icon: {
+            Circle().fill(palette.color(model.provider)).frame(width: 6, height: 6)
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        if let pick {
+            Button { pick(model.id) } label: { label }.buttonStyle(.plain)
+        } else {
+            label
+        }
     }
 }
 
@@ -637,14 +682,14 @@ private struct LanguageMix: View {
         let keyLanguages = totals.filter { LanguageColor.color($0.key, palette) != palette.ink.opacity(0.32) }
             .sorted { $0.value > $1.value }.prefix(Self.coloured).map(\.key)
         mixes.sort { $0.total > $1.total }
-        let missing = summary.pickedModel.flatMap { m in mixes.contains { $0.model.name == m.name } ? nil : m }
+        let missing = summary.pickedModel.flatMap { m in mixes.contains { $0.model.id == m.id } ? nil : m }
         var shown = Array(mixes.prefix(Self.rows - (missing == nil ? 0 : 1)))
-        if let picked = summary.model, !shown.contains(where: { $0.model.name == picked }),
-           let entry = mixes.first(where: { $0.model.name == picked }), !shown.isEmpty
+        if let picked = summary.model, !shown.contains(where: { $0.model.matches(picked) }),
+           let entry = mixes.first(where: { $0.model.matches(picked) }), !shown.isEmpty
         {
             shown[shown.count - 1] = entry
         }
-        let pickedHere = summary.model.map { p in shown.contains { $0.model.name == p } } ?? false
+        let pickedHere = summary.model.map { p in shown.contains { $0.model.matches(p) } } ?? false
         return VStack(alignment: .leading, spacing: 4) {
             SectionTitle(text: "What each model writes", palette: palette)
                 .statsTip(StatsTip(
@@ -652,7 +697,7 @@ private struct LanguageMix: View {
                     note: "Each model's lines added, split by language. The six most written languages have their colour; the rest are grey. Shown from 50 lines."))
                 .padding(.bottom, 2)
             ForEach(shown, id: \.model.id) { entry in
-                row(entry.model, entry.parts, entry.total, keyLanguages, dimmed: pickedHere && entry.model.name != summary.model)
+                row(entry.model, entry.parts, entry.total, keyLanguages, dimmed: pickedHere && !entry.model.matches(summary.model))
             }
             ForEach(shown.count..<Self.rows, id: \.self) { i in
                 if i == Self.rows - 1, let missing {
@@ -672,7 +717,7 @@ private struct LanguageMix: View {
     private func row(_ m: StatsSummary.Model, _ parts: [String: Int64], _ total: Int64, _ keys: [String], dimmed: Bool) -> some View {
         let rest = total - keys.reduce(0) { $0 + (parts[$1] ?? 0) }
         let segments = keys.map { (LanguageColor.color($0, palette), parts[$0] ?? 0) } + [(palette.ink.opacity(0.16), rest)]
-        let isPicked = summary.model == m.name
+        let isPicked = m.matches(summary.model)
         let id = "mix:\(m.name)"
         let label = HStack(spacing: 6) {
             Circle().fill(palette.color(m.provider)).frame(width: 6, height: 6)
@@ -709,7 +754,7 @@ private struct LanguageMix: View {
         .padding(.horizontal, -5)
         if let pick {
             let top = parts.sorted { $0.value > $1.value }.prefix(5)
-            Button { pick(m.name) } label: { label.contentShape(Rectangle()) }
+            Button { pick(m.id) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .statsTip(StatsTip(
                     id: id, title: ModelName.display(m.name),

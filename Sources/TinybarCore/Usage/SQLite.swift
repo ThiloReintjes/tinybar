@@ -120,9 +120,11 @@ final class SQLiteDB {
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 extension SQLiteDB.Value {
-    var int: Int64 {
+    var int: Int64 { optionalInt ?? 0 }
+
+    var optionalInt: Int64? {
         if case let .int(v) = self { return v }
-        return 0
+        return nil
     }
 
     var text: String? {

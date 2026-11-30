@@ -775,19 +775,25 @@ private func openCodeStatus(go: String, reason: String = "none", free: String = 
     #expect(abs(cost - 0.002948) < 1e-9)
 }
 
-@Test func statsLeavesOutProvidersWithoutActivity() {
+@Test func statsIncludesProvidersWithoutActivity() {
     let day = DayKey.string(for: Date())
     func row(_ provider: ProviderID, _ tokens: Int64) -> DailyUsage {
         DailyUsage(day: day, provider: provider, model: "m", project: "", tokens: TokenCounts(input: tokens))
     }
     let summary = StatsSummary.build(
         usage: [row(.claude, 10), row(.opencode, 1000)], stats: [], allDays: [day], range: .week, prices: .empty)
-    #expect(summary.tokens == 10)
-    #expect(summary.tokensByProvider[.opencode] == nil)
+    #expect(summary.tokens == 1010)
+    #expect(summary.tokensByProvider[.opencode] == 1000)
+    #expect(summary.models.count == 2)
+    let filtered = StatsSummary.build(
+        usage: [row(.claude, 10), row(.opencode, 1000)], stats: [], allDays: [day],
+        range: .week, model: "opencode:m", prices: .empty)
+    #expect(filtered.tokens == 1000)
+    #expect(filtered.bars.last?.tokens == [.opencode: 1000])
     #expect(summary.activityCoverage[.opencode] == nil)
 }
 
-@Test func statsDaysLeaveOutProvidersWithoutActivity() async throws {
+@Test func statsDaysIncludeProvidersWithoutActivity() async throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
     try fixture.setUp(Fixture.v1Tables)
@@ -795,8 +801,11 @@ private func openCodeStatus(go: String, reason: String = "none", free: String = 
     let store = try fixture.store()
     try await store.ingestOpenCode(database: fixture.database)
     #expect(try await totals(store).count == 1)
-    #expect(try await store.activeDays().isEmpty)
-    #expect(try await store.activeDays(model: "glm-5.2").isEmpty)
+    let days = try await store.activeDays()
+    #expect(days.count == 1)
+    #expect(try await store.activeDays(model: "glm-5.2") == days)
+    #expect(try await store.activeDays(model: "opencode:glm-5.2") == days)
+    #expect(try await store.activeDays(model: "claude:glm-5.2").isEmpty)
 }
 
 @Test func openCodeSubscriptionIsAProvider() {
@@ -817,7 +826,7 @@ private func openCodeStatus(go: String, reason: String = "none", free: String = 
     INSERT INTO daily_long_context VALUES ('2026-09-25', 'codex', 'kept', '', 272000, 5, 5, 5, 5);
     """)
     _ = try fixture.store()
-    #expect(try db.run("PRAGMA user_version").first?.first?.int == 9)
+    #expect(try db.run("PRAGMA user_version").first?.first?.int == 10)
     #expect(try db.run("SELECT count(*) FROM opencode_message").first?.first?.int == 0)
     #expect(try db.run("SELECT model FROM daily_long_context").map { $0[0].text } == ["kept"])
 }

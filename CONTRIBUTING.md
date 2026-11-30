@@ -38,7 +38,7 @@ Developer tools:
 ```sh
 swift run tinybar-cli limits [--browser] [--swap] [--opted-in] [--provider=<id>]   # limits and run-out times, with any other accounts
 swift run tinybar-cli cookies              # which browser holds session cookies
-swift run tinybar-cli ingest [db]          # ingest Claude + Codex logs and OpenCode's database
+swift run tinybar-cli ingest [db]          # ingest Claude, Codex and Grok logs and OpenCode's database
 swift run tinybar-cli usage [db]           # print usage summaries
 swift run tinybar-cli stats [db]           # raw Activity counters, to check against the logs
 python3 -I Scripts/verify-opencode.py [--out DIR]   # OpenCode Go against the real CLIs and a mock (no subscription needed)

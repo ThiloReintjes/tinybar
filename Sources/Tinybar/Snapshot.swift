@@ -113,7 +113,7 @@ enum PopoverSnapshot {
                 window.orderOut(nil)
                 guard let summary = await model.statsSummary(range, model: picked) else { fail("Couldn't load Stats.") }
                 for (scheme, suffix) in [(ColorScheme.dark, ".dark"), (.light, "")] {
-                    guard let image = StatsCard.image(summary, page: page, plans: model.plans, scheme: scheme), let tiff = image.tiffRepresentation
+                    guard let image = StatsCard.image(summary, page: page, plans: model.plans, recentUsage: model.recentPlanUsage, scheme: scheme), let tiff = image.tiffRepresentation
                     else { fail("Couldn't render the Stats card.") }
                     write(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
                           to: URL(fileURLWithPath: out.deletingPathExtension().path + suffix + ".png"))

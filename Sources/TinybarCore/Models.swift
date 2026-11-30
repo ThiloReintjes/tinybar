@@ -49,7 +49,7 @@ public enum ProviderID: String, Codable, Sendable, CaseIterable, Comparable {
     /// regular source, so it has no separate toggle.
     public var hasBrowserFallback: Bool { self == .claude || self == .codex }
 
-    /// Whether its logs are read for Activity, which the Stats window is built on (ADR 0006).
+    /// Whether its logs are read for Activity (ADR 0006).
     public var hasActivity: Bool { self == .claude || self == .codex }
 
     public static func < (lhs: ProviderID, rhs: ProviderID) -> Bool {

@@ -68,13 +68,15 @@ and add `--zap` to also delete your history and settings.
   number becomes the average of what they have left, with a bar showing each one. Its page lists them all.
 - **Outages.** When Claude Code, Codex, Cursor, OpenCode Go, Copilot or grok.com report trouble on their status page, the ring gets
   an orange or red light, and the subscription's page links to the incident.
-- **Token history and cost.** Today, 7 days and 30 days from your Claude Code and Codex logs and
-  your OpenCode Go use, by model and project, priced at [models.dev](https://models.dev) API rates. Tinybar keeps daily totals
-  in a local database, so they survive Claude Code deleting transcripts after 30 days. Gemini,
-  Cursor, Copilot and Grok show limits only.
-- **Stats.** A separate window with every token you used, agent hours, tool calls, lines added, the
-  commands your agents run and the languages they write. **Plans** compares what each subscription
-  gets you at API prices, measured from your limits and logs, and how its models score on
+- **Token history and cost.** Today, 7 days and 30 days from your Claude Code, Codex and Grok CLI
+  logs and your OpenCode Go use, by model and project. Grok uses the cost its CLI logs, and the
+  others use [models.dev](https://models.dev) API rates. Tinybar keeps daily totals in a local
+  database, so they survive Claude Code deleting transcripts after 30 days. Gemini, Cursor and
+  Copilot show limits only.
+- **Stats.** A separate window with token totals for all four providers, plus agent hours, tool
+  calls, lines added, commands and languages from Claude Code and Codex. **Plans** shows recent
+  Grok and OpenCode Go usage and compares what Claude and Codex get you at API prices and how
+  their models score on
   [Artificial Analysis](https://artificialanalysis.ai). **Copy image** puts a card on your clipboard.
 - **Alerts.** A notification at 90% and 95% of a window, and when a nearly used-up window resets.
 
@@ -101,7 +103,7 @@ expires, the card turns stale until you run `claude`, `codex` or `agy` once, ope
 | Cursor | Cursor.app's `state.vscdb`, else your browser's `cursor.com` cookie | `cursor.com/api/usage-summary` | none |
 | OpenCode Go | OpenCode's `~/.local/share/opencode/opencode.db` or `auth.json` | `opencode.ai/zen/go/v1/usage` | `opencode.db`, Go subscription only |
 | Copilot | The Copilot CLI's user through `gh` or `~/.copilot/config.json`, or `~/.config/github-copilot` | `api.github.com/copilot_internal/user` | none |
-| Grok | `~/.grok/auth.json`, from `grok login` | `cli-chat-proxy.grok.com/v1/billing` and `/settings` | none |
+| Grok | `~/.grok/auth.json`, from `grok login` | `cli-chat-proxy.grok.com/v1/billing` and `/settings` | `~/.grok/sessions/**/updates.jsonl` |
 
 The only other requests carry no login. Prices come from `models.dev` once a day, and the latest
 release from GitHub every 6 hours and on Check now. The Claude, OpenAI, Cursor, OpenCode, GitHub and xAI status pages are checked with every poll.

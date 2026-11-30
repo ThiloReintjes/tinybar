@@ -79,11 +79,12 @@ public struct UsageSummary: Sendable {
             let t = r.tokens.total
             let c = prices.cost(r)
             total += t
-            if let c { cost += c; priced = true } else { unpriced = true }
+            if let c { cost += c; priced = true }
+            unpriced = unpriced || c == nil || r.hasUnpriced
 
-            models[r.model, default: Acc()].add(r.provider, t, c)
+            models[r.model, default: Acc()].add(r.provider, t, r.hasUnpriced ? nil : c)
 
-            projects[aliases[r.project] ?? r.project, default: Acc()].add(r.provider, t, c)
+            projects[aliases[r.project] ?? r.project, default: Acc()].add(r.provider, t, r.hasUnpriced ? nil : c)
 
             bars["\(r.day)|\(r.provider.rawValue)", default: 0] += t
         }

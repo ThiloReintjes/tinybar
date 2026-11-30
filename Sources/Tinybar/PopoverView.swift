@@ -1057,9 +1057,11 @@ private struct UsagePanel: View {
                                 .tracking(-0.5)
                                 .monospacedDigit()
                                 .help(summary.hasUnpriced
-                                    ? "Some models have no known price, so their tokens aren't included."
-                                    : "What these tokens would cost at current API prices.")
-                            Text(range == .today ? "at API prices, so far today" : "at API prices")
+                                    ? "The total covers tokens with a known cost. Grok costs come from the CLI's logs."
+                                    : "Costs use current API prices, or the CLI's logged cost for Grok.")
+                            let grokOnly = !summary.days.isEmpty && summary.days.allSatisfy { $0.provider == .grok }
+                            let label = grokOnly ? "logged by Grok" : "at API prices"
+                            Text(range == .today ? "\(label), so far today" : label)
                                 .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
