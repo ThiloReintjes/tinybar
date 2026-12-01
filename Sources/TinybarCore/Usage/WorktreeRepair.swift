@@ -45,6 +45,7 @@ extension UsageStore {
     private struct ProjectCandidate: Hashable, Sendable {
         let slot: ProjectSlot
         let target: String
+        let possibleLegacy: LegacyProject?
     }
 
     private struct LogIdentity: Hashable {
@@ -79,28 +80,38 @@ extension UsageStore {
             }
         }
 
-        var legacy: [String: String?] = [:]
+        var pathProjects: [String: (old: String, new: String, possibleLegacyName: String?)?] = [:]
         var destinations: [ProjectSlot: Set<String>] = [:]
         var replayed: [ProjectSlot: TokenCounts] = [:]
+        var possibleLiveReplay: [ProjectCandidate: TokenCounts] = [:]
         var liveReplay: [ProjectSlot: TokenCounts] = [:]
         var messages: [String: [ProjectCandidate: TokenCounts]] = [:]
 
         func record(_ usage: UsageRecord, source: LogSource, messageID: String? = nil) {
             guard let cwd = usage.cwd else { return }
-            if legacy[cwd] == nil { legacy[cwd] = .some(projects.legacyName(for: cwd)) }
-            let new = projects.project(for: cwd)
-            guard let old = (legacy[cwd] ?? nil) ?? (new.hasPrefix("/") ? new : nil) else { return }
+            if pathProjects[cwd] == nil {
+                let new = projects.project(for: cwd)
+                if new.hasPrefix("/") {
+                    let name = ((cwd as NSString).standardizingPath as NSString).lastPathComponent
+                    pathProjects[cwd] = (new, new, name)
+                } else if let old = projects.legacyName(for: cwd) {
+                    pathProjects[cwd] = (old, new, nil)
+                } else {
+                    pathProjects[cwd] = .some(nil)
+                }
+            }
+            guard let (old, new, possibleLegacyName) = pathProjects[cwd] ?? nil else { return }
 
             let day = DayKey.string(for: usage.timestamp)
             let model = ModelName.normalize(usage.model)
             let provider = source == .codex ? .codex : ClaudeLogParser.provider(forModel: model)
             let slot = ProjectSlot(day: day, provider: provider, model: model, project: old)
+            let candidate = ProjectCandidate(slot: slot, target: new, possibleLegacy: possibleLegacyName.map { slot.at($0).legacyProject })
             if let messageID {
-                let candidate = ProjectCandidate(slot: slot, target: new)
                 let earlier = messages[messageID]?[candidate] ?? TokenCounts()
                 messages[messageID, default: [:]][candidate] = earlier.mergingCopy(usage.tokens)
             } else if old.hasPrefix("/") {
-                liveReplay[slot, default: TokenCounts()] += usage.tokens
+                possibleLiveReplay[candidate, default: TokenCounts()] += usage.tokens
             } else {
                 Self.track(slot, targets: [new], in: &destinations)
                 replayed[slot, default: TokenCounts()] += usage.tokens
@@ -133,6 +144,7 @@ extension UsageStore {
             guard try !hasRepairedWorktreeProjects() else { return }
             let inconsistent = try inconsistentClaudeSlots()
             var changedSlots: Set<ProjectSlot> = []
+            var movedIn: [ProjectSlot: TokenCounts] = [:]
             for (id, candidates) in messages {
                 guard let row = try db.run("""
                     SELECT day, provider, model, project, input, output, cache_write, cache_read
@@ -140,7 +152,7 @@ extension UsageStore {
                     """, [.text(id)]).first else {
                     for (candidate, tokens) in candidates {
                         if candidate.slot.project.hasPrefix("/") {
-                            if candidates.count == 1 { liveReplay[candidate.slot, default: TokenCounts()] += tokens }
+                            if candidates.count == 1 { possibleLiveReplay[candidate, default: TokenCounts()] += tokens }
                         } else {
                             Self.track(candidate.slot, targets: [candidate.target], in: &destinations)
                             if candidates.count == 1 { replayed[candidate.slot, default: TokenCounts()] += tokens }
@@ -167,6 +179,7 @@ extension UsageStore {
                 Self.track(slot, targets: targets, in: &destinations)
                 if targets.count == 1, let target = targets.first, target != slot.project, !inconsistent.contains(slot) {
                     try moveClaudeMessage(id, from: slot, to: target, tokens: tokens)
+                    movedIn[slot.at(target), default: TokenCounts()] += tokens
                     changedSlots.insert(slot)
                 }
             }
@@ -174,7 +187,8 @@ extension UsageStore {
                 SELECT DISTINCT day, provider, model, project FROM claude_message
                 WHERE project <> '' AND project NOT LIKE '/%'
                 """).compactMap(ProjectSlot.init))
-            let (stored, occupied) = try dailyRepairEvidence(liveReplay: liveReplay)
+            let (stored, occupied) = try dailyRepairEvidence(
+                liveReplay: liveReplay, possibleLiveReplay: possibleLiveReplay, movedIn: movedIn)
             let byDay = replayed.reduce(into: [LegacyProject: [String: TokenCounts]]()) { totals, entry in
                 if !entry.value.isZero { totals[entry.key.legacyProject, default: [:]][entry.key.day] = entry.value }
             }
@@ -212,11 +226,13 @@ extension UsageStore {
         }
     }
 
-    private func dailyRepairEvidence(liveReplay: [ProjectSlot: TokenCounts]) throws
-        -> (totals: [LegacyProject: [String: TokenCounts]], occupied: Set<ProjectSlot>)
-    {
+    private func dailyRepairEvidence(
+        liveReplay: [ProjectSlot: TokenCounts], possibleLiveReplay: [ProjectCandidate: TokenCounts],
+        movedIn: [ProjectSlot: TokenCounts]
+    ) throws -> (totals: [LegacyProject: [String: TokenCounts]], occupied: Set<ProjectSlot>) {
         var totals: [LegacyProject: [String: TokenCounts]] = [:]
         var occupied: Set<ProjectSlot> = []
+        var liveTotals: [ProjectSlot: TokenCounts] = [:]
         for row in try db.run("""
             SELECT day, provider, model, project, input, output, cache_write, cache_read
             FROM daily_usage
@@ -224,16 +240,26 @@ extension UsageStore {
                 AND (input <> 0 OR output <> 0 OR cache_write <> 0 OR cache_read <> 0)
             """) {
             guard let slot = ProjectSlot(row) else { continue }
-            let tokens = TokenCounts(input: row[4].int, output: row[5].int, cacheWrite: row[6].int, cacheRead: row[7].int)
-            // A worktree may still have existed when these tokens were counted. Existing
-            // usage under either form of its name competes with the legacy row for the replay.
+            var tokens = TokenCounts(input: row[4].int, output: row[5].int, cacheWrite: row[6].int, cacheRead: row[7].int)
+            // A contribution already identified and moved by this repair cannot compete for the replay.
+            tokens += -(movedIn[slot] ?? TokenCounts())
+            guard !tokens.isZero else { continue }
             if slot.project.hasPrefix("/") {
-                if liveReplay[slot] != tokens { occupied.insert(slot.at(ProjectResolver.displayName(slot.project))) }
+                liveTotals[slot] = tokens
                 continue
             }
             occupied.insert(slot)
             guard !slot.project.isEmpty else { continue }
             totals[slot.legacyProject, default: [:]][slot.day] = tokens
+        }
+        var explained = liveReplay
+        for (candidate, tokens) in possibleLiveReplay {
+            // A restored checkout's tokens may still be filed under its old folder name.
+            if let legacy = candidate.possibleLegacy, totals[legacy] != nil { continue }
+            explained[candidate.slot, default: TokenCounts()] += tokens
+        }
+        for (slot, tokens) in liveTotals where explained[slot] != tokens {
+            occupied.insert(slot.at(ProjectResolver.displayName(slot.project)))
         }
         return (totals, occupied)
     }

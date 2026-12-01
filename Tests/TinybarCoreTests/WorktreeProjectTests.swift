@@ -251,13 +251,16 @@ private func claudeLine(_ id: String, at: String, cwd: String, output: Int, inpu
     #expect(try db.run("SELECT project FROM claude_message ORDER BY id").compactMap { $0[0].text } == ["shop", "app"])
 }
 
-private func writeRollout(in dir: URL, repo: String, at: String, tokens: Int) throws {
-    let cwd = dir.path + "/.codex/worktrees/1234/\(repo)/app"
+private func writeRollout(
+    in dir: URL, repo: String, at: String, tokens: Int,
+    worktree: String = "1234", folder: String = "app"
+) throws {
+    let cwd = dir.path + "/.codex/worktrees/\(worktree)/\(repo)/\(folder)"
     try [
         #"{"timestamp":"\#(at)","type":"turn_context","payload":{"cwd":"\#(cwd)","model":"gpt-test"}}"#,
         #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":\#(tokens)}}}}"#,
     ].joined(separator: "\n").appending("\n")
-        .write(to: dir.appendingPathComponent(repo + ".jsonl"), atomically: true, encoding: .utf8)
+        .write(to: dir.appendingPathComponent("\(repo)-\(worktree).jsonl"), atomically: true, encoding: .utf8)
 }
 
 @Test func repairLeavesCodexAggregateWithOnlyPartialReplayEvidence() async throws {
@@ -349,6 +352,64 @@ private func writeRollout(in dir: URL, repo: String, at: String, tokens: Int) th
     #expect(rows.map(\.project) == ["shop"])
     #expect(rows.map(\.tokens.output) == [100])
     #expect(try db.run("SELECT project FROM claude_message").first?.first?.text == "shop")
+}
+
+@Test func restoredCheckoutCannotExplainUsageUnderTheLiveRepoIfItsLegacyRowStillExists() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let repo = dir.appendingPathComponent("code/shop")
+    let meta = repo.appendingPathComponent(".git/worktrees")
+    let deleted = dir.appendingPathComponent(".codex/worktrees/1234/shop")
+    let restored = dir.appendingPathComponent(".codex/worktrees/5678/shop")
+    for id in ["1234", "5678"] {
+        try FileManager.default.createDirectory(at: meta.appendingPathComponent(id), withIntermediateDirectories: true)
+    }
+    try FileManager.default.createDirectory(at: deleted.appendingPathComponent("app"), withIntermediateDirectories: true)
+    try "gitdir: \(meta.path)/1234\n".write(to: deleted.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    let at = "2026-09-25T12:00:00Z"
+    try writeRollout(in: dir, repo: "shop", at: at, tokens: 7)
+    try writeRollout(in: dir, repo: "shop", at: at, tokens: 7, worktree: "5678", folder: "src")
+    try writeRollout(in: dir, repo: "blog", at: at, tokens: 7)
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestCodex(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET project = 'src' WHERE project = 'shop';
+    UPDATE daily_usage SET project = 'app' WHERE project = 'blog';
+    """)
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("blog-1234.jsonl"))
+    try FileManager.default.removeItem(at: deleted)
+    try FileManager.default.createDirectory(at: restored.appendingPathComponent("src"), withIntermediateDirectories: true)
+    try "gitdir: \(meta.path)/5678\n".write(to: restored.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    let old = try await store.daily(since: "2026-01-01")
+    #expect(Set(old.map(\.project)) == [repo.path, "app", "src"])
+    let repairStore = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await repairStore.repairWorktreeProjects(roots: [(dir, .codex)])
+    #expect(try await repairStore.daily(since: "2026-01-01") == old)
+}
+
+@Test func repairedClaudeMessagesDoNotBlockTheRemainingAggregate() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let at = "2026-09-25T12:00:00Z"
+    let cwd = dir.path + "/.t3/worktrees/shop/w1/app"
+    try (claudeLine("a", at: at, cwd: cwd, output: 7) + claudeLine("b", at: at, cwd: cwd, output: 7))
+        .write(to: dir.appendingPathComponent("1.jsonl"), atomically: true, encoding: .utf8)
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestClaude(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET project = 'app';
+    UPDATE claude_message SET project = 'app';
+    DELETE FROM claude_message WHERE id = 'b';
+    """)
+    try await store.repairWorktreeProjects(roots: [(dir, .claude)])
+    let rows = try await store.daily(since: "2026-01-01")
+    #expect(Dictionary(uniqueKeysWithValues: rows.map { ($0.project, $0.tokens.output) }) == ["shop": 14])
 }
 
 @Test func repairKeepsClaudeMessageWithAConflictingLiveCopy() async throws {
