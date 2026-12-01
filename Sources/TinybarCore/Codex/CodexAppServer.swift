@@ -100,10 +100,7 @@ enum CodexAppServer {
 
     static func locateCodex() -> String? {
         let fm = FileManager.default
-        let candidates = [
-            "/opt/homebrew/bin/codex",
-            "/usr/local/bin/codex",
-            Paths.home.appendingPathComponent(".local/bin/codex").path,
+        let candidates = Paths.cliDirectories(systemFirst: true).map { "\($0)/codex" } + [
             "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
         ]
@@ -115,8 +112,7 @@ enum CodexAppServer {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["-s", "read-only", "-a", "never", "app-server"]
         var env = ProcessInfo.processInfo.environment
-        // GUI apps get a minimal PATH; the npm-installed CLI is a node script.
-        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", env["PATH"] ?? ""].joined(separator: ":")
+        env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
         process.environment = env
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin

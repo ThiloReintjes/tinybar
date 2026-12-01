@@ -22,14 +22,26 @@ public enum Paths {
         cliHome("CODEX_HOME", default: ".codex", env: env)
     }
 
-    /// Where a CLI is usually installed. GUI apps get a minimal PATH, so it can't be searched.
+    /// Common CLI install folders. Codex and child process PATHs put system installs first.
+    static func cliDirectories(home: URL = Paths.home, systemFirst: Bool = false) -> [String] {
+        let local = [home.appendingPathComponent(".local/bin").path]
+        let system = ["/opt/homebrew/bin", "/usr/local/bin"]
+        let preferred = systemFirst ? system + local : local + system
+        let additional = [".bun/bin", ".volta/bin", "bin"].map { home.appendingPathComponent($0).path }
+        return preferred + additional
+    }
+
+    /// Find a CLI by its install location, since GUI apps get a minimal PATH.
     static func locateCLI(_ name: String, home: URL = Paths.home) -> String? {
-        let candidates = [
-            home.appendingPathComponent(".local/bin/\(name)").path,
-            "/opt/homebrew/bin/\(name)",
-            "/usr/local/bin/\(name)",
-        ]
+        let candidates = cliDirectories(home: home).map { "\($0)/\(name)" }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Give launched CLIs access to interpreters such as Volta's node shim.
+    static func cliPATH(inherited: String?, home: URL = Paths.home) -> String {
+        var directories = cliDirectories(home: home, systemFirst: true) + ["/usr/bin", "/bin"]
+        if let inherited, !inherited.isEmpty { directories.append(inherited) }
+        return directories.joined(separator: ":")
     }
 
     /// OpenCode's data directory: `XDG_DATA_HOME` if absolute, as OpenCode reads it, else `~/.local/share`.

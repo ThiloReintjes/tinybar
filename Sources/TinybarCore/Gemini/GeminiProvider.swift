@@ -133,7 +133,7 @@ enum AntigravityCLI {
         process.arguments = ["-p", "/usage", "--output-format", "json", "--log-file", "/dev/null"]
         process.currentDirectoryURL = workDir
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", env["PATH"] ?? ""].joined(separator: ":")
+        env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
         process.environment = env
         let stdout = Pipe()
         process.standardInput = FileHandle.nullDevice
