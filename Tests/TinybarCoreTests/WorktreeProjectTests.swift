@@ -303,6 +303,37 @@ private func writeRollout(
     #expect(try await store.daily(since: "2026-01-01") == old)
 }
 
+@Test func repairDoesNotTrustARewrittenLogPrefix() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try writeRollout(in: dir, repo: "blog", at: "2026-09-25T12:00:00Z", tokens: 7)
+    let log = dir.appendingPathComponent("blog-1234.jsonl")
+    let stamp = try #require(UsageStore.stamp(log.path))
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestCodex(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET project = 'app';
+    """)
+    let rewritten = try String(contentsOf: log, encoding: .utf8).replacingOccurrences(of: "/blog/app", with: "/shop/app")
+    let handle = try FileHandle(forWritingTo: log)
+    try handle.write(contentsOf: Data(rewritten.utf8))
+    try handle.close()
+    let later = Date(timeIntervalSince1970: Double(stamp.mtime) / 1000 + 5)
+    try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: log.path)
+    let changed = try #require(UsageStore.stamp(log.path))
+    #expect(changed.inode == stamp.inode)
+    #expect(changed.size == stamp.size)
+    #expect(changed.mtime != stamp.mtime)
+
+    let old = try await store.daily(since: "2026-01-01")
+    let repairStore = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await repairStore.repairWorktreeProjects(roots: [(dir, .codex)])
+    #expect(try await repairStore.daily(since: "2026-01-01") == old)
+}
+
 @Test func repairLeavesCodexAggregateWhenReplayCouldAlreadyBelongToLiveRepo() async throws {
     let dir = try tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -405,6 +436,30 @@ private func writeRollout(
     DELETE FROM meta WHERE key = 'worktree_projects';
     UPDATE daily_usage SET project = 'app';
     UPDATE claude_message SET project = 'app';
+    DELETE FROM claude_message WHERE id = 'b';
+    """)
+    try await store.repairWorktreeProjects(roots: [(dir, .claude)])
+    let rows = try await store.daily(since: "2026-01-01")
+    #expect(Dictionary(uniqueKeysWithValues: rows.map { ($0.project, $0.tokens.output) }) == ["shop": 14])
+}
+
+@Test func retainedClaudeMessagesCanFullyExplainAnExistingDestination() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let at = "2026-09-25T12:00:00Z"
+    let cwd = dir.path + "/.t3/worktrees/shop/w1"
+    try (claudeLine("a", at: at, cwd: cwd + "/shop", output: 7)
+         + claudeLine("b", at: at, cwd: cwd + "/app", output: 7))
+        .write(to: dir.appendingPathComponent("1.jsonl"), atomically: true, encoding: .utf8)
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestClaude(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET output = 7 WHERE project = 'shop';
+    INSERT INTO daily_usage (day, provider, model, project, output)
+    SELECT day, provider, model, 'app', 7 FROM daily_usage WHERE project = 'shop';
     DELETE FROM claude_message WHERE id = 'b';
     """)
     try await store.repairWorktreeProjects(roots: [(dir, .claude)])

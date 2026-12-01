@@ -64,18 +64,23 @@ extension UsageStore {
 
     func repairWorktreeProjects(roots: [(URL, LogSource)], progress: (@Sendable (IngestProgress) -> Void)? = nil) throws {
         guard try !hasRepairedWorktreeProjects() else { return }
-        var offsets: [LogIdentity: Int64] = [:]
-        for row in try db.run("SELECT path, provider, inode, offset FROM file_cursor") {
+        var prefixes: [LogIdentity: [(stamp: FileStamp, offset: Int64)]] = [:]
+        for row in try db.run("SELECT path, provider, inode, size, mtime, offset FROM file_cursor") {
             guard let path = row[0].text, let source = row[1].text.flatMap(LogSource.init(rawValue:)) else { continue }
-            let key = LogIdentity(source: source, inode: row[2].int, name: (path as NSString).lastPathComponent)
-            offsets[key] = max(offsets[key] ?? 0, row[3].int)
+            let stamp = FileStamp(inode: row[2].int, size: row[3].int, mtime: row[4].int)
+            let key = LogIdentity(source: source, inode: stamp.inode, name: (path as NSString).lastPathComponent)
+            prefixes[key, default: []].append((stamp, row[5].int))
         }
         var files: [(path: String, source: LogSource, offset: Int64)] = []
         for (root, source) in roots {
             try Self.walkJSONL(root.path) { path, stamp in
                 // Codex can archive a rollout by renaming it without changing its inode or filename.
                 let key = LogIdentity(source: source, inode: stamp.inode, name: (path as NSString).lastPathComponent)
-                guard let offset = offsets[key], offset > 0, offset <= stamp.size else { return }
+                // As with incremental ingest, only an unchanged or grown file can supply a counted prefix.
+                let offset = prefixes[key]?.lazy
+                    .filter { stamp == $0.stamp || stamp.size > $0.stamp.size }
+                    .map(\.offset).max()
+                guard let offset, offset > 0, offset <= stamp.size else { return }
                 files.append((path, source, offset))
             }
         }
@@ -145,6 +150,7 @@ extension UsageStore {
             let inconsistent = try inconsistentClaudeSlots()
             var changedSlots: Set<ProjectSlot> = []
             var movedIn: [ProjectSlot: TokenCounts] = [:]
+            var retainedAtDestination: [ProjectSlot: TokenCounts] = [:]
             for (id, candidates) in messages {
                 guard let row = try db.run("""
                     SELECT day, provider, model, project, input, output, cache_write, cache_read
@@ -181,6 +187,8 @@ extension UsageStore {
                     try moveClaudeMessage(id, from: slot, to: target, tokens: tokens)
                     movedIn[slot.at(target), default: TokenCounts()] += tokens
                     changedSlots.insert(slot)
+                } else if targets.contains(slot.project), !inconsistent.contains(slot) {
+                    retainedAtDestination[slot, default: TokenCounts()] += tokens
                 }
             }
             let kept = Set(try db.run("""
@@ -188,7 +196,8 @@ extension UsageStore {
                 WHERE project <> '' AND project NOT LIKE '/%'
                 """).compactMap(ProjectSlot.init))
             let (stored, occupied) = try dailyRepairEvidence(
-                liveReplay: liveReplay, possibleLiveReplay: possibleLiveReplay, movedIn: movedIn)
+                liveReplay: liveReplay, possibleLiveReplay: possibleLiveReplay,
+                movedIn: movedIn, retainedAtDestination: retainedAtDestination)
             let byDay = replayed.reduce(into: [LegacyProject: [String: TokenCounts]]()) { totals, entry in
                 if !entry.value.isZero { totals[entry.key.legacyProject, default: [:]][entry.key.day] = entry.value }
             }
@@ -228,7 +237,7 @@ extension UsageStore {
 
     private func dailyRepairEvidence(
         liveReplay: [ProjectSlot: TokenCounts], possibleLiveReplay: [ProjectCandidate: TokenCounts],
-        movedIn: [ProjectSlot: TokenCounts]
+        movedIn: [ProjectSlot: TokenCounts], retainedAtDestination: [ProjectSlot: TokenCounts]
     ) throws -> (totals: [LegacyProject: [String: TokenCounts]], occupied: Set<ProjectSlot>) {
         var totals: [LegacyProject: [String: TokenCounts]] = [:]
         var occupied: Set<ProjectSlot> = []
@@ -243,12 +252,13 @@ extension UsageStore {
             var tokens = TokenCounts(input: row[4].int, output: row[5].int, cacheWrite: row[6].int, cacheRead: row[7].int)
             // A contribution already identified and moved by this repair cannot compete for the replay.
             tokens += -(movedIn[slot] ?? TokenCounts())
-            guard !tokens.isZero else { continue }
+            guard tokens != TokenCounts() else { continue }
             if slot.project.hasPrefix("/") {
                 liveTotals[slot] = tokens
                 continue
             }
-            occupied.insert(slot)
+            // A distinct kept ID can explain an existing destination, but remains part of its daily total.
+            if tokens != retainedAtDestination[slot] { occupied.insert(slot) }
             guard !slot.project.isEmpty else { continue }
             totals[slot.legacyProject, default: [:]][slot.day] = tokens
         }
