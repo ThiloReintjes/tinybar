@@ -81,7 +81,8 @@ public struct PriceTable: Sendable {
     }
 
     public func cost(_ row: DailyUsage) -> Double? {
-        cost(provider: row.provider, model: row.model, tokens: row.tokens, long: row.long)
+        if row.provider == .grok { return row.reportedCost }
+        return cost(provider: row.provider, model: row.model, tokens: row.tokens, long: row.long)
     }
 
     /// models.dev provider ids for each Provider.

@@ -101,7 +101,7 @@ Enabled automatically with a CLI user whose token is in its file or held by `gh`
    → `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`, and `/v1/settings` for the plan's name, as the CLI does, with `Authorization: Bearer` and `X-XAI-Token-Auth: xai-grok-cli`. A login is sent only to that host or this Mac.
 
 Displayed: plan (`subscription_tier_display`), and one window, as Chat, Build and the rest are shares of one pool: `creditUsagePercent` over `currentPeriod`, else over `billingPeriodStart` and `billingPeriodEnd`. Weekly or Monthly from the period's type, else its length, and Credits for any other period. A left-out percentage is 0 within a whole `currentPeriod` typed weekly or monthly, since proto3 omits zeros. `onDemandUsed` out of `onDemandCap` (US cents) as "Extra usage" when either isn't zero. A team account that's turned away, a report with no percentage to read, and a period that has already ended say so.
-Enabled automatically with a usable login. Limit Alerts for the weekly window only. No token history (ADR 0012).
+Enabled automatically with a usable login. Limit Alerts for the weekly window only. Token history from the CLI's session updates (§9, ADR 0015).
 
 ### Detection and staleness
 - On launch, a Provider is enabled automatically if its CLI credentials exist. It can be toggled in Settings.
@@ -228,7 +228,10 @@ view, so switching never resizes anything. Only the page in view is built, and t
 
 - **OpenCode**: `opencode.db`, as a copy of the database and its WAL (a clone on APFS). Finished `message` rows (1.x) and `session_message` rows (2.x, assistant and compaction) whose provider is `opencode-go`; everything else is left out (ADR 0009). `output` plus `reasoning` counts as output. Forks and the upgrade to 2.x copy rows under new ids, so a response is identified by its time, model and tokens. Each read starts 10 minutes before the newest row seen, never counted past now, and is skipped while the database and WAL are unchanged. No Activity.
 
-Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored/CostUsage/` before implementing.
+- **Grok**: `$GROK_HOME/sessions/<encoded cwd>/<session>/updates.jsonl` (`~/.grok/sessions` by default). Percent-decode the working directory, or read the folder's `.cwd` for a long path. Count only complete `turn_completed` lines with usage, one record per reported model. Input excludes cache reads and writes, and output includes reasoning. The CLI's `costUsdTicks` gives USD at 10¹⁰ ticks per dollar. Cost is absent for incomplete usage or when any call's cost is unreported, including zero. A turn counts once per prompt ID, agent timestamp and model, even when a fork copies it under a new session ID. Count subagents in their own sessions and subtract their usage from a parent turn that folded it in (ADR 0015). No Activity.
+
+Verify parsing against CodexBar's `Sources/CodexBarCore/Vendored/CostUsage/` for Claude and Codex,
+and against real CLI files for Grok.
 
 ### Ingestion
 - **First launch**: import all available logs once, in the background at low priority (`.utility`), with progress shown in the popover.
@@ -240,6 +243,7 @@ Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored
 - `daily_usage(day, provider, model, project, input, output, cache_write, cache_read)`, primary key (day, provider, model, project).
 - `file_cursor(path, inode, size, mtime, offset)`.
 - `claude_message(id, …, stats)`: the tokens and Activity counted per Claude message id, for de-duplication. Ids older than 90 days are pruned once a day; daily totals are kept.
+- `grok_cursor`, `grok_record`, `grok_key`, `grok_child` hold Grok offsets, per-turn tokens and logged cost, deduplication keys, and subagent links. Keys are kept because a fork can copy a turn of any age.
 - `opencode_message(key)`: the OpenCode responses already counted, kept for good as a fork can copy a message of any age.
 - `daily_stat(day, provider, model, key, value)`: Activity counters (§13, ADR 0006), sums except `context.max`. Every counter is kept per model, including `hour.HH` (responses started in that hour) and `tokens.hour.HH` (their tokens), `cmd.*` (Shell Commands: `cmd.prog.<program>`, `cmd.git.<subcommand>` and habit counts) and `ext.added|removed|edits.<extension>`.
 - `claude_event(id, day)`: Claude Prompts, edit results and Compactions already counted, pruned with message ids.
@@ -270,6 +274,7 @@ Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored
 - No bundled price table. If no prices have ever been fetched, or a model is not listed, show "—". Never guess from a similar model.
 - Always use **current** prices, computed from stored token counts at display time.
 - **Long-context Prices**: models.dev lists context tiers (`cost.tiers`, `type: "context"`; older entries `context_over_200k`). A request whose context (input + cache write + cache read) is over a tier's size is priced at that tier entirely. When read, each request over 100K is filed in one **Context Band**, the largest of 100K, 200K, 272K, 400K and 1M its context exceeds. At display time a band takes the highest tier at or below its size, so a tier at a band size is exact and one between bands applies from the next band up.
+- **Grok** uses the cost logged by the CLI in place of models.dev rates. When some turns have no price, the total shows the known cost with a plus sign.
 - The prices cache records its format; a cache from before tiers is used but fetched again at once.
 - Theoretical Cost is not what the user paid; the UI labels it "API-equivalent".
 
@@ -293,13 +298,14 @@ Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored
 
 ## 12. Later (explicitly deferred)
 
-Kimi provider; token history for other CLIs; OpenCode usage routed to other subscriptions; Activity for OpenCode; a second Account for Cursor, Gemini, OpenCode Go, Copilot and Grok; token history for Copilot and Grok; Copilot budgets from github.com; Grok's shares per product, prepaid balance and reset coupons; token refresh (would need a new ADR); historical pricing; Activity for Gemini and Cursor (no local logs).
+Kimi provider; token history for other CLIs; OpenCode usage routed to other subscriptions; Activity for OpenCode; a second Account for Cursor, Gemini, OpenCode Go, Copilot and Grok; token history for Copilot; Copilot budgets from github.com; Grok's shares per product, prepaid balance and reset coupons; token refresh (would need a new ADR); historical pricing; Activity for Gemini and Cursor (no local logs).
 
 ## 13. Stats window
 
 A separate window for numbers that are fun rather than actionable, built to be shared as a
-screenshot. Claude Code and Codex only. Opened from the popover footer (⌘S); built when opened and
-released when closed, so it costs nothing otherwise. Activity is counted at ingest (ADR 0006).
+screenshot. Tokens, cost and Streaks include every Provider with token history. Activity is counted
+at ingest for Claude Code and Codex (ADR 0006). Commands, Languages and Tool Calls use those Activity
+counters. Opened from the popover footer (⌘S), the window is built when opened and released when closed.
 The window opens centered, remembers its position, and recenters saved positions outside the visible
 screen. ⌘W closes it.
 
@@ -310,7 +316,7 @@ tabs aren't part of the card. Each card opens with the Tinybar mark, name and (b
 overview) its page on the left and its date span on the right, and never shows project names. A
 new page slides in from the side its tab sits on (a cross-fade with Reduce Motion).
 
-- **Tokens** in full digits, coloured by each Provider's share (Claude orange, Codex ink), with
+- **Tokens** in full digits, coloured by each Provider's share (Claude orange, Codex ink, OpenCode teal and Grok blue), with
   Theoretical Cost, the share legend and a bar chart. 7 and 30 days have a bar per day; All time
   picks the bar so the chart stays readable: a day up to 92 days, a week (Monday to Sunday) up to
   78 weeks, then a month. A caption says which.
@@ -333,7 +339,8 @@ into `head` or `tail`, `grep` rather than `rg`, programs written inline (Python 
 light), average command length, non-zero exits, `git status` per `git commit`.
 
 **Models**: each model ranked by average Output Speed, responses per Prompt, Agent Time per
-Prompt, responses that run tools in parallel, lines added per Prompt and peak context.
+Prompt, responses that run tools in parallel, lines added per Prompt and peak context. Models from
+Providers with token history alone show their token totals below the Activity charts.
 
 **Languages**: lines added as one number split by Provider; Languages by lines added, each in a
 fixed colour; what each model writes (its lines split by the six most written coloured
@@ -410,6 +417,9 @@ which Tinybar doesn't read.
 0.2.0 kept Prompts, Tool Calls, lines, Agent Time and Compactions without their model. Its
 counters are cleared once (schema 4) and recounted the same way, per model. 0.3.0 had no Shell
 Commands, Languages or parallel counts; schema 5 clears and recounts once more.
+
+Schema 10 adds the Grok history tables. On upgrade, the first import of the Grok sessions folder
+runs in the child process.
 
 Schema 8 adds `opencode_message`. A store from before it reads OpenCode's history once, in the child
 process, before normal ingestion does.

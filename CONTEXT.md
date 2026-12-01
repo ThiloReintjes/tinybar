@@ -75,7 +75,7 @@ A local calendar day whose totals may still grow because CLI logs are written la
 _Avoid_: Open day, pending day
 
 **Theoretical Cost**:
-What a set of Usage Records would have cost at the Provider's public API prices. It is not what the user actually paid.
+What a set of Usage Records would have cost at the Provider's public API prices. For Grok, use the cost the CLI recorded.
 _Avoid_: Spend, cost, bill
 
 **Long-context Price**:

@@ -140,7 +140,7 @@ struct StatsView: View {
             guard let next else { loadFailed = true; return }
             loadFailed = false
             // A model not used in the new range has nothing to show: fall back to all models.
-            if let p = picked, !next.models.contains(where: { $0.name == p }) {
+            if let p = picked, !next.models.contains(where: { $0.matches(p) }) {
                 picked = nil
                 return
             }
@@ -206,7 +206,11 @@ struct StatsPalette {
     }
 
     func color(_ provider: ProviderID) -> Color {
-        provider == .claude ? claude : ink
+        switch provider {
+        case .claude: claude
+        case .codex: ink
+        default: provider.color
+        }
     }
 }
 
@@ -258,7 +262,7 @@ struct StatsCard: View {
             } else if summary != nil {
                 VStack(spacing: 6) {
                     Text("Nothing to count yet").font(.system(size: 17, weight: .semibold))
-                    Text("Stats come from Claude Code and Codex logs. Run a session and they show up here.")
+                    Text("Run a session in Claude Code, Codex, Grok or OpenCode Go to see it here.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.ink2)
                 }
@@ -590,7 +594,7 @@ struct TokensHero: View {
         let number = summary.tokens.formatted(.number)
         // Sized to every model's total, so picking a model changes the digits but not their size.
         let size = Self.fontSize(summary.allTokens.formatted(.number), width: Self.width)
-        let claude = Self.split(number, share: Double(summary.tokensByProvider[.claude] ?? 0) / Double(max(summary.tokens, 1)))
+        let stops = Self.colorStops(number, counts: summary.tokensByProvider, palette: palette)
         VStack(alignment: .leading, spacing: 2) {
             Text(number)
                 .font(.system(size: size, weight: .heavy).width(.compressed))
@@ -599,12 +603,7 @@ struct TokensHero: View {
                 // The gradient spans the text's own frame, so the frame must hug the glyphs for the
                 // colour split to fall where the shares say.
                 .foregroundStyle(LinearGradient(
-                    stops: [
-                        .init(color: palette.claude, location: 0),
-                        .init(color: palette.claude, location: claude),
-                        .init(color: palette.ink, location: claude),
-                        .init(color: palette.ink, location: 1),
-                    ],
+                    stops: stops,
                     startPoint: .leading, endPoint: .trailing))
                 .fixedSize()
                 .contentTransition(.numericText())
@@ -628,15 +627,15 @@ struct TokensHero: View {
                         Text(StatsText.headlineCost(summary.cost, partial: summary.hasUnpriced))
                             .font(.system(size: 16, weight: .semibold)).monospacedDigit()
                             .contentTransition(.numericText())
-                        Text("at API prices").font(.system(size: 16, weight: .medium)).foregroundStyle(palette.ink2)
+                        Text(summary.tokensByProvider.keys.allSatisfy { $0 == .grok } ? "logged by Grok" : "at API prices").font(.system(size: 16, weight: .medium)).foregroundStyle(palette.ink2)
                     }
                     .statsTip(StatsTip(
                         id: "cost", title: "At API prices",
-                        note: StatsText.costNote(summary.cost, partial: summary.hasUnpriced)))
+                        note: StatsText.costNote(summary.cost, partial: summary.hasUnpriced, includesGrok: summary.tokensByProvider[.grok] != nil)))
                 }
             }
             HStack(spacing: 14) {
-                ForEach([ProviderID.claude, .codex], id: \.self) { id in
+                ForEach(ProviderID.allCases, id: \.self) { id in
                     if let t = summary.tokensByProvider[id], t > 0 {
                         HStack(spacing: 5) {
                             Circle().fill(palette.color(id)).frame(width: 7, height: 7)
@@ -667,6 +666,23 @@ struct TokensHero: View {
     static func fontSize(_ text: String, width: CGFloat) -> CGFloat {
         let measured = (text as NSString).size(withAttributes: probeAttributes).width
         return min(148, probe * width / max(measured, 1))
+    }
+
+    static func colorStops(_ number: String, counts: [ProviderID: Int64], palette: StatsPalette) -> [Gradient.Stop] {
+        let total = counts.values.reduce(0, +)
+        var used: Int64 = 0
+        var left = 0.0
+        var stops: [Gradient.Stop] = []
+        for id in ProviderID.allCases {
+            guard let count = counts[id], count > 0 else { continue }
+            used += count
+            let right = split(number, share: Double(used) / Double(total))
+            let color = palette.color(id)
+            stops.append(.init(color: color, location: left))
+            stops.append(.init(color: color, location: right))
+            left = right
+        }
+        return stops.isEmpty ? [.init(color: palette.ink, location: 0), .init(color: palette.ink, location: 1)] : stops
     }
 
     /// Where the colour changes, as a fraction of the number's width: the glyph boundary closest
@@ -701,7 +717,7 @@ private struct Bars: View {
                 HStack(alignment: .bottom, spacing: 0) {
                     ForEach(bars) { bar in
                         VStack(spacing: 0) {
-                            ForEach([ProviderID.codex, .claude], id: \.self) { id in
+                            ForEach(ProviderID.allCases.reversed(), id: \.self) { id in
                                 let t = bar.tokens[id] ?? 0
                                 if t > 0 {
                                     Rectangle().fill(palette.color(id)).frame(height: g.size.height * CGFloat(t) / peak)
@@ -885,7 +901,7 @@ private struct ToolBars: View {
                         .frame(width: 96, alignment: .leading)
                     GeometryReader { geo in
                         HStack(spacing: 0) {
-                            ForEach([ProviderID.claude, .codex], id: \.self) { id in
+                            ForEach(ProviderID.allCases, id: \.self) { id in
                                 let v = tool.byProvider[id] ?? 0
                                 if v > 0 {
                                     Rectangle()
@@ -939,7 +955,7 @@ private struct ModelTable: View {
         let top = Array(summary.models.prefix(Self.rows))
         // A model picked from the full list gets the row below the top ones, kept free for it.
         let extra = summary.model.flatMap { picked in
-            top.contains { $0.name == picked } ? nil : summary.models.first { $0.name == picked }
+            top.contains { $0.matches(picked) } ? nil : summary.models.first { $0.matches(picked) }
         }
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -979,18 +995,18 @@ private struct ModelTable: View {
     @ViewBuilder
     private func row(_ m: StatsSummary.Model?) -> some View {
         if let m {
-            let picked = summary.model == m.name
+            let picked = m.matches(summary.model)
             let label = ModelRow(model: m, palette: palette)
                 .opacity(summary.model != nil && !picked ? 0.38 : 1)
                 .padding(.vertical, 2.5)
                 .padding(.horizontal, 6)
                 .background {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.ink.opacity(picked ? 0.08 : lit == "model:\(m.name)" ? 0.05 : 0))
+                        .fill(palette.ink.opacity(picked ? 0.08 : lit == "model:\(m.id)" ? 0.05 : 0))
                 }
                 .padding(.horizontal, -6)
             if let pick {
-                Button { pick(m.name) } label: { label.contentShape(Rectangle()) }
+                Button { pick(m.id) } label: { label.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .statsTip(StatsText.modelTip(m, total: summary.allTokens, picked: picked))
             } else {
@@ -1009,8 +1025,13 @@ private struct ModelRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(palette.color(model.provider)).frame(width: 6, height: 6)
-            Text(ModelName.display(model.name)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                .layoutPriority(1)
+            ViewThatFits(in: .horizontal) {
+                Text(ModelName.display(model.name)).fixedSize()
+                Text(ModelName.display(model.name)).truncationMode(.middle)
+            }
+            .font(.system(size: 12.5, weight: .semibold))
+            .lineLimit(1)
+            .layoutPriority(1)
             Text(Format.tokens(model.tokens)).font(.system(size: 11.5)).foregroundStyle(palette.ink2)
             Spacer(minLength: 4)
             Text(model.speed.map { "\(Int($0.rounded())) tok/s" } ?? "\u{2014}")
@@ -1025,7 +1046,7 @@ private struct ModelRow: View {
 }
 
 /// Every model used in the range, by subscription, in a popover from the card's model list.
-private struct AllModels: View {
+struct AllModels: View {
     let models: [StatsSummary.Model]
     let picked: String?
     let pick: (String) -> Void
@@ -1035,7 +1056,7 @@ private struct AllModels: View {
         let palette = StatsPalette(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach([ProviderID.claude, .codex], id: \.self) { id in
+                ForEach(ProviderID.allCases, id: \.self) { id in
                     let mine = models.filter { $0.provider == id }
                     if !mine.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1050,13 +1071,13 @@ private struct AllModels: View {
                             .padding(.horizontal, 8)
                             .padding(.bottom, 2)
                             ForEach(mine) { m in
-                                Button { pick(m.name) } label: {
+                                Button { pick(m.id) } label: {
                                     ModelRow(model: m, palette: palette)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(AllModelsRowStyle(picked: picked == m.name))
+                                .buttonStyle(AllModelsRowStyle(picked: m.matches(picked)))
                             }
                         }
                     }
@@ -1112,7 +1133,7 @@ private struct Facts: View {
                         id: "streak", title: "Streak",
                         rows: [.init(label: "Current", value: StatsText.days(s.currentStreak)),
                                .init(label: "Longest", value: StatsText.days(s.longestStreak))],
-                        note: "Days in a row with any usage\(s.model.map { " of \(ModelName.display($0))" } ?? ""). Today joins the streak once it has some."))
+                        note: "Days in a row with any usage\(s.pickedModel.map { " of \(ModelName.display($0.name))" } ?? ""). Today joins the streak once it has some."))
                 if let b = s.busiestDay {
                     fact(StatsText.shortDate(b.day), "Busiest day", "\(Format.tokens(b.tokens)) tokens")
                         .statsTip(StatsTip(
@@ -1185,10 +1206,12 @@ enum StatsText {
         c == nil ? "—" : Format.cost(c) + (partial ? "+" : "")
     }
 
-    static func costNote(_ c: Double?, partial: Bool) -> String {
-        if c == nil { return "None of these models has a known API price." }
-        let base = "What these tokens would cost at the providers' pay-as-you-go API prices. Your subscription doesn't charge per token."
-        return partial ? base + " Some models have no known price, so their tokens aren't included." : base
+    static func costNote(_ c: Double?, partial: Bool, includesGrok: Bool) -> String {
+        if c == nil { return "There is no known cost for these tokens." }
+        var note = "Costs use the providers' pay-as-you-go API prices."
+        if includesGrok { note += " For Grok, the cost comes from the CLI's logs." }
+        if partial { note += " The total covers the tokens with a known cost." }
+        return note
     }
 
     static let weekdayInitials = ["M", "T", "W", "T", "F", "S", "S"]
@@ -1200,7 +1223,7 @@ enum StatsText {
         case .month: "in the last 30 days"
         case .all: "since you started"
         }
-        return s.model.map { "\(ModelName.display($0)) tokens \(range)" } ?? "tokens \(range)"
+        return s.pickedModel.map { "\(ModelName.display($0.name)) tokens \(range)" } ?? "tokens \(range)"
     }
 
     static func per(_ bucket: StatsBucket) -> String {
@@ -1263,7 +1286,7 @@ enum StatsText {
     static let speedNote = "Output tokens per second, averaged over responses of 200 tokens or more, each timed from sending the request to its last token. Shown once a model has 10 of them."
 
     static func byProvider(_ counts: [ProviderID: Int64]) -> [StatsTip.Row] {
-        [ProviderID.claude, .codex].compactMap { id in
+        ProviderID.allCases.compactMap { id in
             guard let v = counts[id], v > 0 else { return nil }
             return .init(label: id.displayName, value: v.formatted(.number), provider: id)
         }
@@ -1279,7 +1302,7 @@ enum StatsText {
     }
 
     static func peakModel(_ s: StatsSummary) -> String? {
-        if let m = s.model { return m }
+        if let model = s.pickedModel { return model.name }
         return s.models.max { $0.peakContext < $1.peakContext }.flatMap { $0.peakContext == s.peakContext ? $0.name : nil }
     }
 
@@ -1298,7 +1321,10 @@ enum StatsText {
         }
         var rows: [StatsTip.Row] = [.init(label: "Tokens", value: bar.totalTokens.formatted(.number))]
         rows += byProvider(bar.tokens)
-        if bar.totalTokens > 0 { rows.append(.init(label: "At API prices", value: cost(bar.cost, partial: bar.hasUnpriced))) }
+        if bar.totalTokens > 0 {
+            let label = bar.tokens.keys.allSatisfy { $0 == .grok } ? "Logged cost" : "At API prices"
+            rows.append(.init(label: label, value: cost(bar.cost, partial: bar.hasUnpriced)))
+        }
         if bar.prompts > 0 { rows.append(.init(label: "Prompts", value: bar.prompts.formatted(.number))) }
         if bar.toolCalls > 0 { rows.append(.init(label: "Tool calls", value: bar.toolCalls.formatted(.number))) }
         if bar.agentMillis > 0 { rows.append(.init(label: "Agent time", value: duration(bar.agentMillis))) }
@@ -1323,15 +1349,17 @@ enum StatsText {
             .init(label: "Tokens", value: m.tokens.formatted(.number)),
             .init(label: "Share", value: percent(Double(m.tokens) / Double(max(total, 1)))),
         ]
-        rows.append(.init(label: "At API prices", value: cost(m.cost, partial: false)))
-        rows.append(.init(label: "Responses", value: m.responses.formatted(.number)))
+        rows.append(.init(label: m.provider == .grok ? "Logged cost" : "At API prices", value: cost(m.cost, partial: false)))
+        if m.provider.hasActivity {
+            rows.append(.init(label: "Responses", value: m.responses.formatted(.number)))
+        }
         if let speed = m.speed {
             rows.append(.init(label: "Avg speed", value: "\(one(speed)) tok/s"))
             rows.append(.init(label: "Timed responses", value: m.speedSamples.formatted(.number)))
         }
         if m.peakContext > 0 { rows.append(.init(label: "Peak context", value: m.peakContext.formatted(.number))) }
         return StatsTip(
-            id: "model:\(m.name)", title: ModelName.display(m.name), rows: rows,
+            id: "model:\(m.id)", title: ModelName.display(m.name), rows: rows,
             note: picked ? "Click to show all models again." : "Click to show only this model.")
     }
 }

@@ -9,6 +9,9 @@ public struct DailyUsage: Sendable, Hashable {
     public var tokens: TokenCounts
     /// The part of `tokens` from long requests, by Context Band, for Long-context Prices.
     public var long: [Int64: TokenCounts] = [:]
+    /// USD from the CLI, including the known part of a partly priced row.
+    public var reportedCost: Double? = nil
+    public var hasUnpriced: Bool = false
 }
 
 /// Requests are filed by how far their context goes past these sizes, so Long-context Prices can
@@ -35,9 +38,9 @@ public struct DailyStat: Sendable, Hashable {
 /// Persistent store of daily token totals plus per-file read cursors, so history survives CLIs
 /// deleting their logs and each ingest only reads appended bytes.
 public actor UsageStore {
-    private let db: SQLiteDB
-    private let projects = ProjectResolver()
-    private static let schemaVersion: Int64 = 9
+    let db: SQLiteDB
+    let projects = ProjectResolver()
+    private static let schemaVersion: Int64 = 10
 
     public init(path: URL = Paths.appSupport.appendingPathComponent("usage.sqlite")) throws {
         let db = try SQLiteDB(path: path.path)
@@ -52,6 +55,10 @@ public actor UsageStore {
     private static func migrate(_ db: SQLiteDB) throws {
         let version = try db.run("PRAGMA user_version").first?.first?.int ?? 0
         guard version < schemaVersion else { return }
+        if version == 9 {
+            try db.exec(grokHistorySchema + "PRAGMA user_version = \(schemaVersion);")
+            return
+        }
         if version == 7 || version == 8 {
             // 0.9.0 keeps readings per Account. The ones so far can mix Accounts, so they stay
             // unclaimed (SPEC §14).
@@ -59,6 +66,7 @@ public actor UsageStore {
             ALTER TABLE limit_reading RENAME TO limit_reading_old;
             \(limitReadingSchema)
             \(openCodeMessageSchema)
+            \(grokHistorySchema)
             INSERT INTO limit_reading (provider, account, window, resets_at, duration, plan, used_bp, read_at, plan_changed)
             SELECT provider, '', window, resets_at, duration, plan, used_bp, read_at, plan_changed FROM limit_reading_old;
             DROP TABLE limit_reading_old;
@@ -66,7 +74,7 @@ public actor UsageStore {
             """)
             return
         }
-        try db.exec(limitReadingSchema + openCodeMessageSchema)
+        try db.exec(limitReadingSchema + openCodeMessageSchema + grokHistorySchema)
         if version == 6 {
             try db.exec("PRAGMA user_version = \(schemaVersion);")
             return
@@ -234,6 +242,8 @@ public actor UsageStore {
 
     public static var claudeRoots: [URL] { Paths.claudeLogRoots() }
 
+    public static var logRoots: [URL] { codexRoots + claudeRoots + [GrokHistory.sessionsRoot()] }
+
     public enum LogSource: String, Sendable, CaseIterable {
         case codex, claude
 
@@ -252,7 +262,14 @@ public actor UsageStore {
         only: Set<String>? = nil,
         progress: (@Sendable (IngestProgress) -> Void)? = nil) throws -> IngestResult
     {
-        var total = IngestResult(filesScanned: 0, bytesRead: 0, recordsAdded: 0)
+        try ingestAll(only: only, grokRoot: GrokHistory.sessionsRoot(), progress: progress)
+    }
+
+    @discardableResult
+    func ingestAll(
+        only: Set<String>?, grokRoot: URL, progress: (@Sendable (IngestProgress) -> Void)? = nil
+    ) throws -> IngestResult {
+        var total = try ingestGrok(root: grokRoot, only: only, progress: progress)
         for source in LogSource.allCases {
             let r = try ingest(source, roots: source.roots, only: only, progress: progress)
             total.filesScanned += r.filesScanned
@@ -807,14 +824,14 @@ public actor UsageStore {
     }
 
     /// A new response's tokens, in the daily totals and, if it was long, its Context Band.
-    private func addTokens(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
+    func addTokens(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
         try addDaily(day: day, provider: provider, model: model, project: project, t)
         if let band = ContextBand.of(t) {
             try addLong(day: day, provider: provider, model: model, project: project, band: band, t)
         }
     }
 
-    private func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
+    func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_usage (day, provider, model, project, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -841,7 +858,7 @@ public actor UsageStore {
         return TokenCounts(input: values[0], output: values[1], cacheWrite: values[2], cacheRead: values[3])
     }
 
-    private func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
+    func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_long_context (day, provider, model, project, band, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -880,16 +897,20 @@ public actor UsageStore {
             let key = Key(day: r[0].text ?? "", provider: r[1].text ?? "", model: r[2].text ?? "", project: r[3].text ?? "")
             long[key, default: [:]][r[4].int] = TokenCounts(input: r[5].int, output: r[6].int, cacheWrite: r[7].int, cacheRead: r[8].int)
         }
+        let reported = provider == nil || provider == .grok ? try grokReportedCosts(since: since) : [:]
         return try db.run(sql, params).compactMap { r in
             guard let provider = r[1].text.flatMap(ProviderID.init(rawValue:)) else { return nil }
             let key = Key(day: r[0].text ?? "", provider: r[1].text ?? "", model: r[2].text ?? "", project: r[3].text ?? "")
+            let cost = provider == .grok ? reported[GrokDay(day: key.day, model: key.model, project: key.project)] : nil
             return DailyUsage(
                 day: key.day,
                 provider: provider,
                 model: key.model,
                 project: key.project,
                 tokens: TokenCounts(input: r[4].int, output: r[5].int, cacheWrite: r[6].int, cacheRead: r[7].int),
-                long: long[key] ?? [:])
+                long: long[key] ?? [:],
+                reportedCost: cost?.known,
+                hasUnpriced: cost?.partial ?? false)
         }
     }
 
@@ -979,19 +1000,18 @@ public actor UsageStore {
     }
 
     /// Every day with any tokens, oldest first: streaks span the whole history.
-    /// Days with any usage, or with usage of one model, of the Providers Stats covers.
     public func activeDays(model: String? = nil) throws -> [String] {
-        let covered = "provider IN (" + ProviderID.allCases.filter(\.hasActivity).map { "'\($0.rawValue)'" }.joined(separator: ", ") + ")"
         if let model {
-            return try db.run("SELECT DISTINCT day FROM daily_usage WHERE \(covered) AND model = ? ORDER BY day", [.text(model)])
-                .compactMap { $0.first?.text }
+            return try db.run("""
+            SELECT DISTINCT day FROM daily_usage WHERE model = ? OR provider || ':' || model = ? ORDER BY day
+            """, [.text(model), .text(model)]).compactMap { $0.first?.text }
         }
-        return try db.run("SELECT DISTINCT day FROM daily_usage WHERE \(covered) ORDER BY day").compactMap { $0.first?.text }
+        return try db.run("SELECT DISTINCT day FROM daily_usage ORDER BY day").compactMap { $0.first?.text }
     }
 
     /// Log folders no import has read yet. A login folder or `cswap run` profile that appears can hold
     /// a whole history, so the app reads those in a child process, not during a normal ingest.
-    public func unreadLogRoots(_ roots: [URL] = UsageStore.codexRoots + UsageStore.claudeRoots) throws -> [URL] {
+    public func unreadLogRoots(_ roots: [URL] = UsageStore.logRoots) throws -> [URL] {
         let read = try readLogRoots()
         return roots.filter { !read.contains($0.path) }
     }
@@ -1158,7 +1178,7 @@ enum JSONLReader {
     /// Calls `body` with each complete line (no newline) as a raw buffer valid only for the call.
     /// With `until`, stops at the first line that ends past that offset.
     static func forEachLine(
-        url: URL, from start: Int64, until: Int64? = nil, _ body: (UnsafeRawBufferPointer) -> Void) throws -> Int64
+        url: URL, from start: Int64, until: Int64? = nil, _ body: (UnsafeRawBufferPointer) throws -> Void) throws -> Int64
     {
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
@@ -1210,7 +1230,7 @@ enum JSONLReader {
                     // incremental one see the same lines.
                 } else if end > lineStart {
                     // Parsers build Foundation objects per line; release them per line, not per file.
-                    autoreleasepool { body(UnsafeRawBufferPointer(start: buf + lineStart, count: end - lineStart)) }
+                    try autoreleasepool { try body(UnsafeRawBufferPointer(start: buf + lineStart, count: end - lineStart)) }
                 }
                 lineStart = end + 1
             }

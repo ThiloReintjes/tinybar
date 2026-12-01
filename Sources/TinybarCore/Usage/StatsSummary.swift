@@ -71,7 +71,13 @@ public struct StatsSummary: Sendable {
     }
 
     public struct Model: Sendable, Identifiable {
-        public var id: String { name }
+        public var id: String { Self.id(provider, name) }
+
+        static func id(_ provider: ProviderID, _ name: String) -> String { "\(provider.rawValue):\(name)" }
+
+        /// Developer snapshots also accept the unqualified model name.
+        public func matches(_ selection: String?) -> Bool { selection == id || selection == name }
+
         public var name: String
         public var provider: ProviderID
         public var tokens: Int64
@@ -200,12 +206,11 @@ public struct StatsSummary: Sendable {
         } else {
             first = min(allDays.first ?? today, today)
         }
-        // Only Providers with Activity: the page's figures explain each other, and a token count
-        // with no prompts or tools behind it would read as missing logs.
-        let allUsage = usage.filter { $0.day >= first && $0.day <= today && $0.provider.hasActivity }
+        // Token totals include every Provider with history. Activity has its own coverage.
+        let allUsage = usage.filter { $0.day >= first && $0.day <= today }
         let allStats = stats.filter { $0.day >= first && $0.day <= today }
-        let usage = model.map { m in allUsage.filter { $0.model == m } } ?? allUsage
-        let stats = model.map { m in allStats.filter { $0.model == m } } ?? allStats
+        let usage = model.map { m in allUsage.filter { $0.model == m || Model.id($0.provider, $0.model) == m } } ?? allUsage
+        let stats = model.map { m in allStats.filter { $0.model == m || Model.id($0.provider, $0.model) == m } } ?? allStats
 
         // Every day in the range, then the bars they fall into.
         var dayList: [String] = []
@@ -249,10 +254,13 @@ public struct StatsSummary: Sendable {
             byProvider[r.provider, default: 0] += t
             dayTotals[r.day, default: 0] += t
             let c = prices.cost(r)
-            if let c { cost += c; priced = true } else { unpriced = true }
+            if let c { cost += c; priced = true }
+            let missingCost = c == nil || r.hasUnpriced
+            unpriced = unpriced || missingCost
             if let i = barIndex[r.day] {
                 bars[i].tokens[r.provider, default: 0] += t
-                if let c { bars[i].cost = (bars[i].cost ?? 0) + c } else { bars[i].hasUnpriced = true }
+                if let c { bars[i].cost = (bars[i].cost ?? 0) + c }
+                bars[i].hasUnpriced = bars[i].hasUnpriced || missingCost
             }
             input += r.tokens.input + r.tokens.cacheWrite + r.tokens.cacheRead
             cacheRead += r.tokens.cacheRead
@@ -346,7 +354,7 @@ public struct StatsSummary: Sendable {
         // Token totals outlive the logs; activity is counted from the logs on disk. Where they
         // differ, say how much was read rather than imply the agents were idle.
         var coverage: [ProviderID: Double] = [:]
-        for (provider, t) in byProvider where t > 0 {
+        for (provider, t) in byProvider where t > 0 && provider.hasActivity {
             let share = Double(counted[provider] ?? 0) / Double(t)
             if share < 0.97 { coverage[provider] = share }
         }
@@ -376,29 +384,32 @@ public struct StatsSummary: Sendable {
     private static func models(_ usage: [DailyUsage], _ stats: [DailyStat], _ prices: PriceTable) -> [Model] {
         var models: [String: Model] = [:]
         for r in usage {
-            var m = models[r.model] ?? Model(name: r.model, provider: r.provider, tokens: 0, cost: 0, responses: 0,
+            let id = Model.id(r.provider, r.model)
+            var m = models[id] ?? Model(name: r.model, provider: r.provider, tokens: 0, cost: 0, responses: 0,
                                               speed: nil, speedSamples: 0, peakContext: 0)
             m.tokens += r.tokens.total
             let c = prices.cost(r)
-            m.cost = c.flatMap { c in m.cost.map { $0 + c } }
-            models[r.model] = m
+            m.cost = r.hasUnpriced ? nil : c.flatMap { c in m.cost.map { $0 + c } }
+            models[id] = m
         }
         var speed: [String: (tokens: Int64, ms: Int64)] = [:]
-        for s in stats where models[s.model] != nil {
+        for s in stats {
+            let id = Model.id(s.provider, s.model)
+            guard models[id] != nil else { continue }
             switch s.key {
-            case StatKey.responses: models[s.model]?.responses += s.value
+            case StatKey.responses: models[id]?.responses += s.value
             case StatKey.contextMax:
-                let peak = models[s.model]?.peakContext ?? 0
-                models[s.model]?.peakContext = max(peak, s.value)
-            case StatKey.speedTokens: speed[s.model, default: (0, 0)].tokens += s.value
-            case StatKey.speedMillis: speed[s.model, default: (0, 0)].ms += s.value
-            case StatKey.speedSamples: models[s.model]?.speedSamples += s.value
+                let peak = models[id]?.peakContext ?? 0
+                models[id]?.peakContext = max(peak, s.value)
+            case StatKey.speedTokens: speed[id, default: (0, 0)].tokens += s.value
+            case StatKey.speedMillis: speed[id, default: (0, 0)].ms += s.value
+            case StatKey.speedSamples: models[id]?.speedSamples += s.value
             default:
                 if !s.key.hasPrefix(StatKey.hourPrefix), !s.key.hasPrefix(StatKey.hourTokensPrefix) {
-                    models[s.model]?.values[s.key, default: 0] += s.value
+                    models[id]?.values[s.key, default: 0] += s.value
                 }
             }
-            if s.key == StatKey.responses { models[s.model]?.values[s.key, default: 0] += s.value }
+            if s.key == StatKey.responses { models[id]?.values[s.key, default: 0] += s.value }
         }
         for (name, s) in speed {
             guard let m = models[name], m.speedSamples >= minimumSpeedSamples, s.ms > 0 else { continue }

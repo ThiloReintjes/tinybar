@@ -96,7 +96,7 @@ final class AppModel {
 
     init(settings: Settings) {
         self.settings = settings
-        logRoots = UsageStore.codexRoots + UsageStore.claudeRoots
+        logRoots = UsageStore.logRoots
         logWatcher = LogWatcher(roots: logRoots)
         let browserFlags = settings.browserFallbackFlags
         sources = [
@@ -638,7 +638,7 @@ final class AppModel {
         // A log folder its import didn't finish is as heavy as an initial import, so it waits too.
         if !initialImportFailed, (try? await store.unreadLogRoots().isEmpty) ?? true {
             // A login folder or `cswap run` profile that appeared gets watched and read from now on.
-            let roots = UsageStore.codexRoots + UsageStore.claudeRoots
+            let roots = UsageStore.logRoots
             if roots != logRoots {
                 logRoots = roots
                 logWatcher = LogWatcher(roots: roots)

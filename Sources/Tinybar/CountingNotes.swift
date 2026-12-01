@@ -19,14 +19,15 @@ struct CountingNotes: View {
                 what each has left, and each account's own limits are on its page.
                 """)
             note("Tokens", """
-                Counted from the Claude Code and Codex logs and OpenCode's database on this Mac, and \
-                kept as daily totals, so they stay when old logs are deleted. Of OpenCode, only use \
-                of its Go subscription counts. Gemini and Cursor show limits only.
+                Counted from Claude Code, Codex and Grok session logs and OpenCode's database on this Mac, \
+                and kept as daily totals, so they stay when old logs are deleted. OpenCode counts use \
+                of its Go subscription. Gemini, Cursor and Copilot show limits only.
                 """)
             note("At API prices", """
                 What those tokens would cost on each provider's pay-as-you-go API, at today's prices \
                 from models.dev, including the higher rate some models charge for a request with a \
-                long context. Your subscription doesn't charge per token.
+                long context. For Grok, Tinybar uses the cost the CLI logged. A plus sign means some \
+                tokens have no recorded price. Your subscription doesn't charge per token.
                 """)
             note("Plans", """
                 The Plans page in Stats divides what your logged use this week would cost at API \
@@ -51,8 +52,8 @@ struct CountingNotes: View {
 
     private var activity: String {
         var text = """
-            Stats covers Claude Code and Codex. Prompts, tool calls, lines and agent time are \
-            counted from the logs still on disk. \
+            Stats includes all providers with token history. Prompts, tool calls, lines and agent \
+            time come from the Claude Code and Codex logs still on disk. \
             Codex compresses older logs, which Tinybar can't read yet, so some days have tokens but \
             little activity.
             """
