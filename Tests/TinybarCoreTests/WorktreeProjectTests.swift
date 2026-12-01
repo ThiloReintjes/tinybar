@@ -89,6 +89,59 @@ private func claudeLine(_ id: String, at: String, cwd: String, output: Int, inpu
     #"{"cwd":"\#(cwd)","type":"assistant","timestamp":"\#(at)","message":{"id":"\#(id)","model":"claude-test","usage":{"input_tokens":\#(input),"output_tokens":\#(output)}}}"# + "\n"
 }
 
+@Test(arguments: [false, true])
+func unreadableCountedLogLeavesRepairPendingWhileNewUsageIsCounted(unreadableDirectory: Bool) async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let folder = dir.appendingPathComponent("old")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let blocked = folder.appendingPathComponent("blocked.jsonl")
+    let added = dir.appendingPathComponent("added.jsonl")
+    let at = ISO8601DateFormatter().string(from: Date())
+    let cwd = dir.path + "/.t3/worktrees/shop/w1"
+    try claudeLine("old", at: at, cwd: cwd, output: 7).write(to: blocked, atomically: true, encoding: .utf8)
+
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestClaude(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET project = 'w1';
+    UPDATE claude_message SET project = 'w1';
+    """)
+
+    let files = FileManager.default
+    let unreadable = unreadableDirectory ? folder : blocked
+    defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: unreadable.path) }
+    if unreadableDirectory {
+        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        await #expect(throws: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))) {
+            try await store.repairWorktreeProjects(roots: [])
+        }
+    }
+    try files.setAttributes([.posixPermissions: unreadableDirectory ? 0o100 : 0], ofItemAtPath: unreadable.path)
+    await #expect(throws: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))) {
+        try await store.repairWorktreeProjects(roots: [(dir, .claude)])
+    }
+    #expect(try await !store.hasRepairedWorktreeProjects())
+    #expect(try await store.daily(since: "0000").map(\.project) == ["w1"])
+    #expect(try await !store.canIngestWhileRepairPending())
+
+    try await store.markStatsBackfillDone()
+    #expect(try await store.canIngestWhileRepairPending())
+    try claudeLine("new", at: at, cwd: cwd, output: 11).write(to: added, atomically: true, encoding: .utf8)
+    try await store.ingestClaude(roots: [dir])
+    let pending = try await store.daily(since: "0000")
+    #expect(Dictionary(uniqueKeysWithValues: pending.map { ($0.project, $0.tokens.output) }) == ["w1": 7, "shop": 11])
+
+    try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: unreadable.path)
+    try await store.repairWorktreeProjects(roots: [(dir, .claude)])
+    #expect(try await store.hasRepairedWorktreeProjects())
+    let repaired = try await store.daily(since: "0000")
+    #expect(Dictionary(uniqueKeysWithValues: repaired.map { ($0.project, $0.tokens.output) }) == ["shop": 18])
+}
+
 @Test func repairMovesUsageFiledUnderDeletedWorktreeFolders() async throws {
     let dir = try tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -251,6 +304,30 @@ private func claudeLine(_ id: String, at: String, cwd: String, output: Int, inpu
     #expect(try db.run("SELECT project FROM claude_message ORDER BY id").compactMap { $0[0].text } == ["shop", "app"])
 }
 
+@Test func repairLeavesStatsSnapshotWithAnUnexplainedDestination() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cwd = dir.path + "/.t3/worktrees/shop/w1/app"
+    try claudeLine("snapshot", at: "2026-09-25T12:00:00Z", cwd: cwd, output: 7)
+        .write(to: dir.appendingPathComponent("counted.jsonl"), atomically: true, encoding: .utf8)
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestClaude(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    // The snapshot's usage was counted before its checkout was deleted. An unrelated old
+    // Project with the same token count makes the stats snapshot look backed by that row.
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    UPDATE daily_usage SET project = '/repo/shop';
+    INSERT INTO daily_usage (day, provider, model, project, output)
+    SELECT day, provider, model, 'app', 7 FROM daily_usage;
+    UPDATE claude_message SET project = 'app';
+    """)
+    let before = try await store.daily(since: "0000")
+    try await store.repairWorktreeProjects(roots: [(dir, .claude)])
+    #expect(try await store.daily(since: "0000") == before)
+}
+
 private func writeRollout(
     in dir: URL, repo: String, at: String, tokens: Int,
     worktree: String = "1234", folder: String = "app"
@@ -261,6 +338,42 @@ private func writeRollout(
         #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":\#(tokens)}}}}"#,
     ].joined(separator: "\n").appending("\n")
         .write(to: dir.appendingPathComponent("\(repo)-\(worktree).jsonl"), atomically: true, encoding: .utf8)
+}
+
+@Test(arguments: [false, true])
+func relatedLegacyTotalsDoNotAddContextBandsToUnrelatedUsage(restored: Bool) async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let at = "2026-09-25T12:00:00Z"
+    try writeRollout(in: dir, repo: "shop", at: at, tokens: 300_000)
+    try writeRollout(in: dir, repo: "blog", at: at, tokens: 4)
+    try writeRollout(in: dir, repo: "shop", at: at, tokens: 1_000, worktree: "5678", folder: "other")
+    let url = dir.appendingPathComponent("db.sqlite")
+    let original = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await original.ingestCodex(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key IN ('worktree_projects', 'long_context_backfill');
+    DELETE FROM daily_long_context;
+    UPDATE daily_usage SET input = 1000 WHERE project = 'shop';
+    UPDATE daily_usage SET project = 'app', input = 300004 WHERE project = 'blog';
+    """)
+    let repo = dir.appendingPathComponent("repo/shop")
+    if restored {
+        let checkout = dir.appendingPathComponent(".codex/worktrees/1234/shop")
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("app"), withIntermediateDirectories: true)
+        try "gitdir: \(repo.path)/.git/worktrees/1234\n".write(to: checkout.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try db.run("UPDATE daily_usage SET project = ? WHERE project = 'shop'", [.text(repo.path)])
+    }
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+
+    try await store.repairWorktreeProjects(roots: [(dir, .codex)])
+    #expect(try await store.hasRepairedWorktreeProjects())
+    let repaired = try await store.daily(since: "0000")
+    let current = restored ? repo.path : "shop"
+    #expect(Dictionary(uniqueKeysWithValues: repaired.map { ($0.project, $0.tokens.input) }) == ["app": 300_004, current: 1_000])
+    try await store.backfillLongContext()
+    #expect(try await store.daily(since: "0000") == repaired)
 }
 
 @Test func repairLeavesCodexAggregateWithOnlyPartialReplayEvidence() async throws {
@@ -303,8 +416,12 @@ private func writeRollout(
     #expect(try await store.daily(since: "2026-01-01") == old)
 }
 
-@Test(arguments: [false, true])
-func repairDoesNotTrustARewrittenLogPrefix(ingestRewrite: Bool) async throws {
+private enum RewrittenRollout {
+    case onDisk, ingested, backfilled
+}
+
+@Test(arguments: [RewrittenRollout.onDisk, .ingested, .backfilled])
+private func repairDoesNotTrustARewrittenLogPrefix(_ rewrite: RewrittenRollout) async throws {
     let dir = try tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     try writeRollout(in: dir, repo: "blog", at: "2026-09-25T12:00:00Z", tokens: 7)
@@ -329,10 +446,14 @@ func repairDoesNotTrustARewrittenLogPrefix(ingestRewrite: Bool) async throws {
     #expect(changed.size == stamp.size)
     #expect(changed.mtime != stamp.mtime)
 
-    if ingestRewrite {
+    if rewrite != .onDisk {
         let result = try await store.ingestCodex(roots: [dir])
         #expect(result.filesScanned == 1)
         #expect(result.recordsAdded == 0)
+    }
+    if rewrite == .backfilled {
+        try db.exec("DELETE FROM meta WHERE key = 'stats_backfill_bounds'; DELETE FROM daily_stat;")
+        #expect(try await store.backfillStats().filesScanned == 1)
     }
     let old = try await store.daily(since: "2026-01-01")
     let repairStore = try UsageStore(path: url, projects: ProjectResolver(home: dir))

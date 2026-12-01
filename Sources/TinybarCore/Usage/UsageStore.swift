@@ -463,7 +463,13 @@ public actor UsageStore {
             if mode != .backfill {
                 let key = AggKey(day: day, model: model, project: projects.project(for: record.cwd))
                 if mode == .incremental { agg[key, default: TokenCounts()] += record.tokens }
-                if let band = ContextBand.of(record.tokens) { long[key.band(band), default: TokenCounts()] += record.tokens }
+                if let band = ContextBand.of(record.tokens) {
+                    let legacy = mode == .longContext ? record.cwd.flatMap { cwd in
+                        key.project.hasPrefix("/") ? ((cwd as NSString).standardizingPath as NSString).lastPathComponent
+                            : projects.legacyName(for: cwd)
+                    } : nil
+                    long[key.band(band, legacyProject: legacy == key.project ? nil : legacy), default: TokenCounts()] += record.tokens
+                }
             }
             added += 1
         }
@@ -472,13 +478,23 @@ public actor UsageStore {
             try addDaily(day: key.day, provider: .codex, model: key.model, project: key.project, t)
         }
         for (key, tokens) in long {
+            // A legacy row the repair left in place can still own these tokens. A matching
+            // current Project may have room under its total from unrelated short requests.
+            if let legacyProject = key.legacyProject, try !db.run("""
+                SELECT 1 FROM daily_usage WHERE day = ? AND provider = 'codex' AND model = ? AND project = ?
+                """, [.text(key.day), .text(key.model), .text(legacyProject)]).isEmpty { continue }
             let t = mode == .longContext ? try boundedBackfill(tokens, key: key) : tokens
             if !t.isZero { try addLong(day: key.day, provider: .codex, model: key.model, project: key.project, band: key.band, t) }
         }
         try write(stats)
         let state = (try? JSONEncoder().encode(parser)).map { String(decoding: $0, as: UTF8.self) }
         if mode != .incremental, let cursor {
-            if until == cursor.offset { try saveCursor(path: path, source: .codex, stamp: cursor.stamp, offset: cursor.offset, state: state) }
+            // A backfill replays the whole prefix. Keep the watermark that records which
+            // part of a rewritten rollout incremental ingest skipped.
+            let previous = cursor.state.flatMap { try? JSONDecoder().decode(CodexLogParser.self, from: $0) }
+            if until == cursor.offset, previous?.hasReplayWatermark != true {
+                try saveCursor(path: path, source: .codex, stamp: cursor.stamp, offset: cursor.offset, state: state)
+            }
         } else {
             try saveCursor(path: path, source: .codex, stamp: stamp, offset: endOffset, state: state)
         }
@@ -780,6 +796,14 @@ public actor UsageStore {
         try db.run("SELECT value FROM meta WHERE key = 'stats_backfill'").first?.first?.text == "done"
     }
 
+    /// Old Claude history can lack message IDs until stats replay restores them. A new copy
+    /// of an already counted message would otherwise be counted again.
+    public func canIngestWhileRepairPending() throws -> Bool {
+        try hasRepairedWorktreeProjects() || hasCompletedStatsBackfill() || db.run("""
+            SELECT 1 FROM file_cursor WHERE provider = 'claude' AND offset > 0 LIMIT 1
+            """).isEmpty
+    }
+
     public func markStatsBackfillDone() throws {
         try db.transaction {
             try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('stats_backfill', 'done')")
@@ -1055,8 +1079,11 @@ public actor UsageStore {
         var model: String
         var project: String
         var band: Int64 = 0
+        var legacyProject: String?
 
-        func band(_ b: Int64) -> AggKey { AggKey(day: day, model: model, project: project, band: b) }
+        func band(_ b: Int64, legacyProject: String?) -> AggKey {
+            AggKey(day: day, model: model, project: project, band: b, legacyProject: legacyProject)
+        }
     }
 
     /// Backfill runs before normal ingestion, so find rollouts archived since the last poll.
@@ -1106,15 +1133,30 @@ public actor UsageStore {
 
     /// Recursively visits `*.jsonl` files with one stat each, via fts(3): no Foundation
     /// objects per file, which matters with ~100k session files.
-    static func walkJSONL(_ root: String, _ visit: (String, FileStamp) throws -> Void) throws {
-        guard FileManager.default.fileExists(atPath: root) else { return }
+    static func walkJSONL(
+        _ root: String, onFailure: ((String, Int32) throws -> Void)? = nil,
+        _ visit: (String, FileStamp) throws -> Void
+    ) throws {
+        guard onFailure != nil || FileManager.default.fileExists(atPath: root) else { return }
         let rootC = strdup(root)
         defer { free(rootC) }
         var argv: [UnsafeMutablePointer<CChar>?] = [rootC, nil]
-        guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return }
+        guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else {
+            try onFailure?(root, errno)
+            return
+        }
         defer { fts_close(fts) }
-        while let entry = fts_read(fts) {
+        while true {
+            errno = 0
+            guard let entry = fts_read(fts) else {
+                if errno != 0 { try onFailure?(root, errno) }
+                break
+            }
             let info = Int32(entry.pointee.fts_info)
+            if info == FTS_DNR || info == FTS_NS || info == FTS_ERR {
+                try onFailure?(String(cString: entry.pointee.fts_path), entry.pointee.fts_errno)
+                continue
+            }
             if info == FTS_D, entry.pointee.fts_level > 0, String(cString: entry.pointee.fts_accpath).split(separator: "/").last?.hasPrefix(".") == true {  // skip hidden dirs
                 fts_set(fts, entry, FTS_SKIP)
                 continue
