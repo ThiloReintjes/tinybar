@@ -193,8 +193,12 @@ public enum AddedLoginFolders {
 
     /// Which CLIs a folder holds a login for, if any: the check made before adding one.
     public static func providers(in url: URL, hasLogin: ((ProviderID, URL) -> Bool)? = nil) -> [ProviderID] {
-        let cli = LoginFolderKind.all.filter { $0.holdsFiles(url) && (hasLogin?($0.provider, url) ?? $0.hasLogin(url)) }.map(\.provider)
+        let cli = nativeProviders(in: url, hasLogin: hasLogin)
         return cli + CLIProxyAPI.providers(in: url).filter { !cli.contains($0) }
+    }
+
+    public static func nativeProviders(in url: URL, hasLogin: ((ProviderID, URL) -> Bool)? = nil) -> [ProviderID] {
+        LoginFolderKind.all.filter { $0.holdsFiles(url) && (hasLogin?($0.provider, url) ?? $0.hasLogin(url)) }.map(\.provider)
     }
 
     /// What the user pastes into their agent to find logins Tinybar can't, and add them. `domain`

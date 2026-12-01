@@ -9,13 +9,18 @@ public struct ProxyLogin: Sendable, Hashable, Identifiable {
     public let identity: LoginIdentity
     public let expiresAt: Date
     public let generation: String
+    let isDefault: Bool
     public fileprivate(set) var isUnreadable = false
 
     public var id: String { "cliproxyapi:" + identity.accountID }
     public var folder: URL { file.deletingLastPathComponent() }
 
     public var loginHint: String {
-        "keep CLIProxyAPI running so it renews it, or sign in again with `cliproxyapi -\(provider.rawValue)-login`"
+        let flag = "-\(provider.rawValue)-login"
+        if isDefault {
+            return "keep CLIProxyAPI running so it renews it, or sign in again with `cliproxyapi \(flag)`"
+        }
+        return "keep CLIProxyAPI running so it renews it, or sign in again using \(flag) and -config with the config for the auth folder you added"
     }
 
     /// The last reading belongs to this identity even if the proxy is rewriting its file.
@@ -105,6 +110,7 @@ public enum CLIProxyAPI {
         public let isDefault: Bool
         let logins: [ProxyLogin]
         public let unreadable: [ProviderID: Set<URL>]
+        public var hasLogins: Bool { !logins.isEmpty }
     }
 
     public struct Scan: Sendable {
@@ -128,6 +134,10 @@ public enum CLIProxyAPI {
         home.appendingPathComponent(".cli-proxy-api", isDirectory: true).standardizedFileURL
     }
 
+    public static func isDefaultFolder(_ url: URL, home: URL = Paths.home) -> Bool {
+        url.resolvingSymlinksInPath().path == defaultFolder(home: home).resolvingSymlinksInPath().path
+    }
+
     public static func find(
         home: URL = Paths.home, added: [URL] = AddedLoginFolders.urls(), previous: Scan = Scan()
     ) -> Scan {
@@ -135,8 +145,8 @@ public enum CLIProxyAPI {
         var seen = Set<String>()
         let folders = ([root] + added).compactMap { url -> Folder? in
             let url = url.standardizedFileURL
-            guard seen.insert(url.path).inserted else { return nil }
-            let prior = previous.folders.first { $0.url.path == url.path }?.logins ?? []
+            guard seen.insert(url.resolvingSymlinksInPath().path).inserted else { return nil }
+            let prior = previous.folders.first { $0.url.path == url.path }
             return scan(url, isDefault: url.path == root.path, previous: prior)
         }
         return Scan(folders: folders)
@@ -146,11 +156,28 @@ public enum CLIProxyAPI {
         Set(scan(url, isDefault: false)?.logins.map(\.provider) ?? []).sorted()
     }
 
-    private static func scan(_ url: URL, isDefault: Bool, previous: [ProxyLogin] = []) -> Folder? {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
-        let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.file, $0) })
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+    private static func scan(_ url: URL, isDefault: Bool, previous: Folder? = nil) -> Folder? {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: url.path)
+        } catch {
+            let error = error as NSError
+            // A missing directory is gone. Other listing failures tell us nothing about its files.
+            let missing = error.domain == NSCocoaErrorDomain
+                && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code)
+            let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            let notDirectory = underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOTDIR)
+            guard !missing, !notDirectory, let previous else { return nil }
+            var unreadable = previous.unreadable
+            let logins = previous.logins.map { login in
+                var login = login
+                login.isUnreadable = true
+                unreadable[login.provider, default: []].insert(login.file)
+                return login
+            }
+            return Folder(url: url, isDefault: isDefault, logins: logins, unreadable: unreadable)
+        }
+        let prior = Dictionary(uniqueKeysWithValues: (previous?.logins ?? []).map { ($0.file, $0) })
         var logins: [ProxyLogin] = []
         var unreadable: [ProviderID: Set<URL>] = [:]
         for name in names.sorted() {
@@ -163,7 +190,7 @@ public enum CLIProxyAPI {
             case let .success((parsed?, mtime)):
                 logins.append(ProxyLogin(
                     provider: provider, file: file, identity: parsed.identity, expiresAt: parsed.expiresAt,
-                    generation: parsed.generation(mtime: mtime)))
+                    generation: parsed.generation(mtime: mtime), isDefault: isDefault))
             case .success((nil, _)):
                 break
             case let .failure(reason):
@@ -176,7 +203,7 @@ public enum CLIProxyAPI {
                 unreadable[provider, default: []].insert(file)
             }
         }
-        guard isDefault || !logins.isEmpty else { return nil }
+        guard isDefault || !logins.isEmpty || !unreadable.isEmpty else { return nil }
         return Folder(url: url, isDefault: isDefault, logins: logins, unreadable: unreadable)
     }
 

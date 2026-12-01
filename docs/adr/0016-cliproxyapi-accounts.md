@@ -18,11 +18,12 @@ folders from ADR 0010.
 
 ## Consequences
 
-- File shape changes fail closed. An unrecognized file is counted in the Settings footer with
+- File shape changes fail closed. An unreadable file, including an unrecognized format, is counted in the Settings footer with
   no logging. A reread that still fails keeps the Account's last reading and marks it Stale.
 - Tinybar sends access tokens only to the hosts the default logins use and leaves credentials
   unchanged (ADR 0001). An expired login stays Stale until CLIProxyAPI renews it or the user signs
   in again.
-- Accounts count toward the Pool and Plan Value. Requests through the proxy leave no local token
-  history for Tinybar to ingest.
+- Accounts count toward the Pool and Plan Value. Tinybar ingests token history from local client logs,
+  which can include proxied requests Claude Code records in its session JSONL. It does not ingest
+  CLIProxyAPI's own logs.
 - Settings discovers a non-default `auth-dir` once the user or their agent adds the folder.

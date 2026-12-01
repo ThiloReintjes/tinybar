@@ -243,8 +243,8 @@ final class AppModel {
         addedFoldersWithoutLogin = withoutLogin(settings.addedLoginFolders)
         let folderProviders = Set(loginFolders.map(\.provider))
         defaultFetchProviders.formUnion(folderProviders)
-        let proxyProviders = Set(proxyScan.logins.map(\.provider))
-        let defaultProviders = defaultFetchProviders.subtracting(proxyProviders).union(discovery.defaults)
+        let proxyProviders = Set(proxyAccounts.keys)
+        let defaultProviders = defaultFetchProviders.subtracting(proxyScan.logins.map(\.provider)).union(discovery.defaults)
         for id in proxyCapable where !defaultProviders.contains(id) && !allowsDefaultFallback(id) {
             // A missing login must stop taking precedence over its proxy reading.
             defaultLogins[id] = nil
@@ -572,7 +572,9 @@ final class AppModel {
         }
         let folders = loginFolders.filter { $0.provider == id }.compactMap { folderAccounts[$0] }
         let proxy = proxyScan.logins.filter { $0.provider == id }.compactMap { proxyAccounts[id]?[$0.id] }
-        let accounts = AccountRoster.merge(main.map { [$0] } ?? [], folders, proxy, rows)
+        let readings = Dictionary(uniqueKeysWithValues: proxy.map { ($0.id, $0) })
+        let preferred = (main.map { [$0] } ?? []) + folders
+        let accounts = AccountRoster.merge(preferred.map { $0.usingFreshReading(from: readings[$0.id]) }, proxy, rows)
         let pool = Pool(provider: id, accounts: accounts)
         guard var state = providers[id] ?? disabledProviders[id] else { return }
         state.snapshot = pool.snapshot
@@ -868,7 +870,8 @@ final class AppModel {
     }
 
     private func withoutLogin(_ added: [URL]) -> [URL] {
-        let read = Set(loginFolders.map { $0.url.standardizedFileURL.path } + proxyScan.folders.map { $0.url.path })
+        let read = Set(loginFolders.map { $0.url.standardizedFileURL.path }
+            + proxyScan.folders.filter { !$0.isDefault && $0.hasLogins }.map { $0.url.path })
         return added.filter { !read.contains($0.path) }
     }
 

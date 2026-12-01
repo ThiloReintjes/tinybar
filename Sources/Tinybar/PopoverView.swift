@@ -508,9 +508,13 @@ private struct ProviderPage: View {
             }
 
             if let state, let error = state.error {
-                let firstHint = state.accounts.first?.loginHint
-                let hint = state.accounts.allSatisfy { $0.loginHint == firstHint } ? firstHint : nil
-                StaleBanner(id: id, error: error, since: snapshot?.fetchedAt, hint: hint)
+                let messages = Set(state.accounts.compactMap { account in
+                    account.error.map { StaleText.long(id: id, error: $0, hint: account.loginHint) }
+                })
+                let message = messages.count > 1
+                    ? "Couldn't refresh these accounts. See each account below for details."
+                    : messages.first ?? StaleText.long(id: id, error: error)
+                StaleBanner(message: message, since: snapshot?.fetchedAt)
             }
 
             if state?.hasSeveralAccounts == true, let state {
@@ -582,7 +586,8 @@ private struct AccountList: View {
     private func details(_ account: Account) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let error = account.error {
-                StaleBanner(id: id, error: error, since: account.snapshot?.fetchedAt, hint: account.loginHint)
+                StaleBanner(message: StaleText.long(id: id, error: error, hint: account.loginHint),
+                            since: account.snapshot?.fetchedAt)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
             }
@@ -815,14 +820,11 @@ private struct QuietIncident: View {
 }
 
 private struct StaleBanner: View {
-    let id: ProviderID
-    let error: ProviderError
+    let message: String
     let since: Date?
-    var hint: String?
     @State private var copied = false
 
     var body: some View {
-        let message = StaleText.long(id: id, error: error, hint: hint)
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
@@ -1484,8 +1486,8 @@ private struct AccountsSection: View {
             }
             if let count = model.proxyUnreadable[id]?.count, count > 0 {
                 parts.append(count == 1
-                    ? "1 CLIProxyAPI file isn't in a format Tinybar knows."
-                    : "\(count) CLIProxyAPI files aren't in a format Tinybar knows.")
+                    ? "Tinybar couldn't read 1 CLIProxyAPI file."
+                    : "Tinybar couldn't read \(count) CLIProxyAPI files.")
             }
         }
         if id == .claude, let error = model.claudeSwapError {
@@ -1503,7 +1505,7 @@ private struct OtherLoginsSection: View {
     let model: AppModel
     @State private var copied = false
 
-    private var addedProxyFolders: [URL] { model.proxyScan.folders.filter { !$0.isDefault }.map(\.url) }
+    private var addedProxyFolders: [URL] { model.proxyScan.folders.filter { !$0.isDefault && $0.hasLogins }.map(\.url) }
 
     var body: some View {
         SettingsSection(
@@ -1552,7 +1554,8 @@ private struct OtherLoginsSection: View {
 
     private func addedFolderDetail(_ url: URL, isProxy: Bool) -> String {
         if isProxy { return "Added folder" }
-        return Paths.isDefaultConfigDir(url) ? "A default login, read already" : "No login Tinybar can read here"
+        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url)
+            ? "A default login, read already" : "No login Tinybar can read here"
     }
 
     /// Where Tinybar's settings live, for the agent's `defaults write`.
@@ -1628,14 +1631,14 @@ private enum LoginFolderPicker {
     private final class FolderCheck: NSObject, NSOpenSavePanelDelegate {
         func panel(_ sender: Any, validate url: URL) throws {
             // A CLI's default folder can still hold another CLI's login.
-            let held = AddedLoginFolders.providers(in: url)
-            let holdsOnlyDefault = held.isEmpty ? Paths.isDefaultConfigDir(url) : held.allSatisfy { Paths.isDefaultConfigDir(url, of: $0) }
-            if holdsOnlyDefault && CLIProxyAPI.providers(in: url).isEmpty {
-                throw refusal("Tinybar already reads this login: it's a CLI's default one.")
+            let native = AddedLoginFolders.nativeProviders(in: url)
+            if native.contains(where: { !Paths.isDefaultConfigDir(url, of: $0) }) { return }
+            let isDefaultProxyFolder = CLIProxyAPI.isDefaultFolder(url)
+            if !isDefaultProxyFolder && !CLIProxyAPI.providers(in: url).isEmpty { return }
+            if isDefaultProxyFolder || Paths.isDefaultConfigDir(url) {
+                throw refusal("Tinybar already reads this folder automatically.")
             }
-            if held.isEmpty {
-                throw refusal("There's no login Tinybar can read in this folder. Choose the folder a CLI keeps its login in, like a CODEX_HOME.")
-            }
+            throw refusal("There's no login Tinybar can read in this folder. Choose the folder a CLI keeps its login in, like a CODEX_HOME.")
         }
 
         private func refusal(_ message: String) -> NSError {

@@ -3,12 +3,14 @@ import Foundation
 import Testing
 
 private let testToken = "test-token-not-real"
+private let codexTestToken = "codex-test-token-not-real"
 private let testEmail = "proxy@example.test"
 private let expiry = "2099-01-01T10:00:00+01:00"
 
 private func fields(_ provider: ProviderID = .claude) -> [String: Any] {
     [
-        "type": provider.rawValue, "access_token": testToken, "email": testEmail, "expired": expiry,
+        "type": provider.rawValue, "access_token": provider == .codex ? codexTestToken : testToken,
+        "email": testEmail, "expired": expiry,
         "last_refresh": "first", "disabled": false,
         provider == .claude ? "organization_uuid" : "account_id": "test-org",
     ]
@@ -126,7 +128,14 @@ private func authFile(_ provider: ProviderID = .claude, in home: URL) -> URL {
         #expect(filled.error == nil)
         main.snapshot = reading
         main.snapshot?.windows[0].usedPercent = 40
-        let combined = AccountRoster.merge([main], [], [proxy])
+        let recovered = AccountRoster.merge([main.usingFreshReading(from: proxy)], [proxy])
+        #expect(recovered.count == 1)
+        #expect(recovered.first?.snapshot?.windows.first?.usedPercent == 20)
+        #expect(recovered.first?.error == nil)
+        #expect(recovered.first?.isActive == true)
+        #expect(recovered.first?.loginHint == proxy.loginHint)
+        main.error = nil
+        let combined = AccountRoster.merge([main.usingFreshReading(from: proxy)], [proxy])
         let pool = Pool(provider: login.provider, accounts: combined)
         #expect(pool.accounts.count == 1)
         #expect(pool.snapshot?.windows.first?.usedPercent == 40)
@@ -137,6 +146,30 @@ private func authFile(_ provider: ProviderID = .claude, in home: URL) -> URL {
     try write(other, to: CLIProxyAPI.defaultFolder(home: home).appendingPathComponent("claude-other.json"))
     let names = AccountRoster.merge(CLIProxyAPI.find(home: home, added: []).logins.filter { $0.provider == .claude }.map { $0.account() })
     #expect(names.map(\.displayName) == ["proxy@example.test · test-org", "proxy@example.test · test-other-org"])
+}
+
+@Test func proxyDirectoryListingFailureRetainsKnownAccountsAndCounts() throws {
+    let home = try fixtureHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let file = authFile(in: home)
+    let folder = CLIProxyAPI.defaultFolder(home: home)
+    let malformed = folder.appendingPathComponent("codex-unreadable.json")
+    try write(fields(), to: file)
+    try Data("{".utf8).write(to: malformed)
+    let first = CLIProxyAPI.find(home: home, added: [])
+    try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: folder.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+    #expect(throws: (any Error).self) { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+    let failed = CLIProxyAPI.find(home: home, added: [], previous: first)
+    #expect(failed.logins.map(\.id) == first.logins.map(\.id))
+    #expect(failed.logins.first?.isUnreadable == true)
+    #expect(failed.unreadable == [.claude: [file], .codex: [malformed]])
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+    #expect(CLIProxyAPI.find(home: home, added: [], previous: failed).logins.first?.isUnreadable == false)
+    try FileManager.default.removeItem(at: folder)
+    #expect(CLIProxyAPI.find(home: home, added: [], previous: failed).folders.isEmpty)
+    try Data().write(to: folder)
+    #expect(CLIProxyAPI.find(home: home, added: [], previous: failed).folders.isEmpty)
 }
 
 @Test func proxyGenerationResetsTheWaitAndUnreadableFilesKeepTheirReading() throws {
@@ -195,10 +228,23 @@ private func authFile(_ provider: ProviderID = .claude, in home: URL) -> URL {
     let scan = CLIProxyAPI.find(home: home, added: [added, empty, added, CLIProxyAPI.defaultFolder(home: home)])
     #expect(scan.folders.map(\.url) == [CLIProxyAPI.defaultFolder(home: home), added])
     #expect(scan.logins.map(\.file) == [defaultFile, addedCodex])
+    let addedLogin = try #require(scan.logins.last)
+    #expect(addedLogin.loginHint.contains("-codex-login and -config"))
+    #expect(!addedLogin.loginHint.contains("`"))
+    let alias = home.appendingPathComponent("proxy-alias", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: CLIProxyAPI.defaultFolder(home: home))
+    #expect(CLIProxyAPI.isDefaultFolder(alias, home: home))
+    #expect(!CLIProxyAPI.isDefaultFolder(added, home: home))
+    #expect(CLIProxyAPI.find(home: home, added: [alias]).folders.count == 1)
     #expect(CLIProxyAPI.find(home: home, added: [], previous: scan).logins.map(\.file) == [defaultFile])
     try FileManager.default.removeItem(at: addedClaude)
     try FileManager.default.removeItem(at: addedCodex)
     #expect(CLIProxyAPI.find(home: home, added: [added], previous: scan).folders.count == 1)
+    try Data("{".utf8).write(to: addedCodex)
+    let unreadable = CLIProxyAPI.find(home: home, added: [added, empty])
+    #expect(unreadable.folders.map(\.url) == [CLIProxyAPI.defaultFolder(home: home), added])
+    #expect(unreadable.folders.last?.hasLogins == false)
+    #expect(unreadable.unreadable == [.codex: [addedCodex]])
     let prompt = AddedLoginFolders.agentPrompt(domain: "com.example.tinybar")
     #expect(prompt.contains("auth-dir"))
     #expect(prompt.contains("cliproxyapi.conf"))
@@ -275,14 +321,16 @@ private final class ProxyUsageFixture: URLProtocol, @unchecked Sendable {
     #expect(codexReading.plan == "Plus")
     #expect(codexReading.windows.first?.remainingPercent == 65)
     let requests = ProxyUsageFixture.requests
-    #expect(Set(requests.compactMap { $0.url?.path }) == [
-        "/api/oauth/usage", "/backend-api/wham/usage", "/backend-api/wham/rate-limit-reset-credits",
-    ])
-    #expect(Set(requests.compactMap { $0.url?.host }) == ["api.anthropic.com", "chatgpt.com"])
-    #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer " + testToken })
-    #expect(requests.filter { $0.url?.host == "chatgpt.com" }.allSatisfy {
-        $0.value(forHTTPHeaderField: "ChatGPT-Account-Id") == "test-org"
-    })
+    #expect(requests.count == 3)
+    for (host, path, token, accountID) in [
+        ("api.anthropic.com", "/api/oauth/usage", testToken, nil as String?),
+        ("chatgpt.com", "/backend-api/wham/usage", codexTestToken, "test-org"),
+        ("chatgpt.com", "/backend-api/wham/rate-limit-reset-credits", codexTestToken, "test-org"),
+    ] {
+        let request = try #require(requests.first { $0.url?.host == host && $0.url?.path == path })
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + token)
+        #expect(request.value(forHTTPHeaderField: "ChatGPT-Account-Id") == accountID)
+    }
 
     // A login that renewed after discovery must keep the wait requested for the new token.
     entry["last_refresh"] = "renewed"
