@@ -142,12 +142,15 @@ public enum CLIProxyAPI {
         home: URL = Paths.home, added: [URL] = AddedLoginFolders.urls(), previous: Scan = Scan()
     ) -> Scan {
         let root = defaultFolder(home: home)
+        let resolvedRoot = root.resolvingSymlinksInPath().path
         var seen = Set<String>()
         let folders = ([root] + added).compactMap { url -> Folder? in
             let url = url.standardizedFileURL
-            guard seen.insert(url.resolvingSymlinksInPath().path).inserted else { return nil }
+            let isDefault = url.path == root.path
+            guard seen.insert(url.path).inserted,
+                  isDefault || url.resolvingSymlinksInPath().path != resolvedRoot else { return nil }
             let prior = previous.folders.first { $0.url.path == url.path }
-            return scan(url, isDefault: url.path == root.path, previous: prior)
+            return scan(url, isDefault: isDefault, previous: prior)
         }
         return Scan(folders: folders)
     }
