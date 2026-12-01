@@ -254,7 +254,13 @@ Parsing rules must be verified against CodexBar's `Sources/CodexBarCore/Vendored
 - Walk up from the record's working directory to the nearest folder containing `.git`.
 - A Worktree (`.git` file pointing into another repo) is attributed to its main repository.
 - Projects are identified by repo root path and displayed by folder name.
-- If the path no longer exists, use its last path component.
+- A deleted T3 Code worktree (`~/.t3/worktrees/<repo>/<id>`) or Codex worktree
+  (`~/.codex/worktrees/<id>/<repo>`) is attributed to `<repo>` by name. Projects groups this usage
+  with a live repository when exactly one repository in the summary has that name.
+- A deleted worktree inside its main repository, such as a repo-local Claude Code worktree,
+  resolves through the containing repository. T3 scratch folders have no Project.
+- Otherwise, if the path no longer exists and has no containing repository, use its last path
+  component.
 - If no repository is found, file it under "No project".
 - Cache path→project lookups in memory.
 
