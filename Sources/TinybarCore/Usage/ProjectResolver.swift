@@ -64,8 +64,11 @@ public final class ProjectResolver: @unchecked Sendable {
 
     private func repository(containing path: String, stoppingAt parent: String?) -> String? {
         var dir = path
-        while dir != "/" && !dir.isEmpty && dir != parent {
-            if let cached = cache[dir], cached.hasPrefix("/") { return cached }
+        while dir != "/" && !dir.isEmpty {
+            // A symlink at the boundary may point directly at a live checkout.
+            let atBoundary = dir == parent
+            if atBoundary, (try? fm.destinationOfSymbolicLink(atPath: dir)) == nil { break }
+            if !atBoundary, let cached = cache[dir], cached.hasPrefix("/") { return cached }
             let git = (dir as NSString).appendingPathComponent(".git")
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: git, isDirectory: &isDir) {
@@ -73,6 +76,7 @@ public final class ProjectResolver: @unchecked Sendable {
                 cache[dir] = root
                 return root
             }
+            if atBoundary { break }
             dir = (dir as NSString).deletingLastPathComponent
         }
         return nil
