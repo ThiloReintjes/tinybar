@@ -241,14 +241,15 @@ final class AppModel {
         proxyScan.folders.removeAll { !$0.isDefault && !stillAdded.contains($0.url.path) }
         reconcileProxyAccounts(now: now)
         addedFoldersWithoutLogin = withoutLogin(settings.addedLoginFolders)
-        let folderProviders = Set(loginFolders.map(\.provider))
-        defaultFetchProviders.formUnion(folderProviders)
+        let folders = loginFolders.filter { settings.isLoginFolderEnabled($0) }
+        let folderProviders = Set(folders.map(\.provider))
+        defaultFetchProviders.formUnion(loginFolders.map(\.provider))
         let proxyProviders = Set(proxyAccounts.keys)
         let defaultProviders = defaultFetchProviders.subtracting(proxyScan.logins.map(\.provider)).union(discovery.defaults)
         for id in proxyCapable where !defaultProviders.contains(id) && !allowsDefaultFallback(id) {
             // A missing login must stop taking precedence over its proxy reading.
             defaultLogins[id] = nil
-            if !proxyProviders.contains(id), let state = providers.removeValue(forKey: id) {
+            if !proxyProviders.contains(id), !folderProviders.contains(id), let state = providers.removeValue(forKey: id) {
                 disabledProviders[id] = state
             }
         }
@@ -257,7 +258,6 @@ final class AppModel {
         where providers[id] == nil && settings.isEnabled(id, detected: true) {
             providers[id] = disabledProviders.removeValue(forKey: id) ?? ProviderState()
         }
-        let folders = loginFolders.filter { settings.isLoginFolderEnabled($0) }
         folderAccounts = folderAccounts.filter { folders.contains($0.key) }
         if swap == nil {
             swapAccounts = []
