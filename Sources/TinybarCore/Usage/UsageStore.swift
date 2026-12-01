@@ -831,7 +831,7 @@ public actor UsageStore {
         }
     }
 
-    private func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
+    func addDaily(day: String, provider: ProviderID, model: String, project: String, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_usage (day, provider, model, project, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -858,7 +858,7 @@ public actor UsageStore {
         return TokenCounts(input: values[0], output: values[1], cacheWrite: values[2], cacheRead: values[3])
     }
 
-    private func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
+    func addLong(day: String, provider: ProviderID, model: String, project: String, band: Int64, _ t: TokenCounts) throws {
         try db.run("""
         INSERT INTO daily_long_context (day, provider, model, project, band, input, output, cache_write, cache_read)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
