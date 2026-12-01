@@ -1341,13 +1341,20 @@ private struct SubscriptionPage: View {
     let model: AppModel
     let id: ProviderID
 
+    private var loginFooter: String? {
+        switch id {
+        case .copilot:
+            "Copilot reads your Copilot CLI, editor plugin or gh login. If only the Copilot CLI has it, macOS asks for Keychain access: choose Always Allow."
+        case .cursor:
+            "If Cursor encrypts its login, macOS asks for access to Cursor Safe Storage. Choose Always Allow to remember access across launches."
+        default: nil
+        }
+    }
+
     var body: some View {
         @Bindable var settings = model.settings
         VStack(alignment: .leading, spacing: 18) {
-            SettingsSection(nil, footer: id == .copilot
-                ? "Copilot reads your Copilot CLI, editor plugin or gh login. If only the Copilot CLI has it, macOS asks for Keychain access: choose Always Allow."
-                : nil)
-            {
+            SettingsSection(nil, footer: loginFooter) {
                 SettingsToggle(isOn: Binding(get: { model.providers[id] != nil }, set: { model.setEnabled(id, $0) }), first: true) {
                     Text("Show \(id.displayName)")
                 }

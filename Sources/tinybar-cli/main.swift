@@ -3,7 +3,7 @@ import TinybarCore
 
 // Developer tool: exercises TinybarCore without the UI.
 //   tinybar-cli limits [--browser] [--swap] [--opted-in] [--provider=<id>]  fetch limits (optionally allowing the
-//                               browser fallback, reading claude-swap's accounts, or what Copilot only
+//                               browser fallback, reading claude-swap's accounts, or what Copilot and Cursor only
 //                               reads if turned on in Settings)
 //   tinybar-cli cookies         check which browser holds session cookies
 //   tinybar-cli ingest [db]     ingest Codex logs into a store
@@ -32,7 +32,7 @@ func printLimits(browser: Bool, swap: Bool, optedIn: Bool) async {
         ClaudeProvider(allowBrowser: { browser }),
         CodexProvider(allowBrowser: { browser }),
         GeminiProvider(),
-        CursorProvider(),
+        CursorProvider(isOptedIn: { optedIn }),
         OpenCodeProvider(),
         CopilotProvider(isOptedIn: { optedIn }),
         GrokProvider(),

@@ -1,6 +1,6 @@
 # Read-only access to provider credentials
 
-Tinybar uses the logins that the official clients already keep: Claude Code's and Codex's OAuth tokens, Cursor.app's stored token, and, when enabled, browser session cookies (ADR 0005). It never refreshes a token, never writes to a client's credential store, and never calls an endpoint that changes account state, such as sending a prompt or redeeming a Banked Reset. When a login has expired the Provider turns Stale, with a hint to run the CLI or open the app once, and that client renews its own login.
+Tinybar uses the logins that the official clients already keep: Claude Code's and Codex's OAuth tokens, Cursor.app's stored token (decrypted with its Safe Storage key when encrypted, ADR 0014), and, when enabled, browser session cookies (ADR 0005). It never refreshes a token, never writes to a client's credential store, and never calls an endpoint that changes account state, such as sending a prompt or redeeming a Banked Reset. When a login has expired the Provider turns Stale, with a hint to run the CLI or open the app once, and that client renews its own login.
 
 We accept stale data so that Tinybar's traffic looks like the client's own read-only traffic, which keeps the risk of an account being flagged low. Rotating a refresh token behind a CLI's back can also sign the user out of that CLI. CodexBar refreshes tokens for some providers, for example by rewriting the Gemini CLI's credential file; we deliberately don't copy that.
 

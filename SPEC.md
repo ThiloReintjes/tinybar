@@ -72,8 +72,8 @@ Displayed: the "Gemini Models" 5h and weekly windows, plus Antigravity's "Claude
 Enabled automatically when `agy` and `~/.gemini/antigravity-cli` exist.
 
 ### Cursor
-1. **Cursor.app login**: `cursorAuth/accessToken` from `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` (read-only, `immutable` when no WAL is present), sent as the `WorkosCursorSessionToken=<userID>::<token>` cookie. Skipped within 60 s of expiry.
-2. **Browser cookie**: `WorkosCursorSessionToken` for `cursor.com`. Not a separate toggle: enabling Cursor is the consent (ADR 0005).
+1. **Cursor.app login**: `cursorAuth/accessToken` from a private snapshot of `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` and its WAL, when present. Tinybar retries the snapshot once if either file changes while copying. It sends the token as the `WorkosCursorSessionToken=<userID>::<token>` cookie and skips it within 60 s of expiry. For a `cursor-safe-storage:v1:` token, it reads the `Cursor Safe Storage` Keychain item only after Cursor is turned on in Settings or on a manual **Check now** (ADR 0014).
+2. **Browser cookie**: `WorkosCursorSessionToken` for `cursor.com`. The browser fallback requires Cursor to be turned on in Settings (ADRs 0005 and 0014).
    → `GET https://cursor.com/api/usage-summary` (the dashboard's own call).
 
 Displayed: the billing-cycle window (total plan usage), Auto and API-model windows as model-specific, on-demand spend as extra usage, reset at the cycle end.
@@ -105,7 +105,7 @@ Enabled automatically with a usable login. Limit Alerts for the weekly window on
 
 ### Detection and staleness
 - On launch, a Provider is enabled automatically if its CLI credentials exist. It can be toggled in Settings.
-- If a fetch fails (expired token, network, 401), the Account becomes **Stale**. It keeps its last values and says how to fix it: run `claude` once (or `codex`, `agy`, "open Cursor or sign in at cursor.com", or `opencode auth login`).
+- If a fetch fails (expired token, network, 401), the Account becomes **Stale**. It keeps its last values and says how to fix it: run `claude` once (or `codex`, `agy`, "open Cursor or sign in at cursor.com", or `opencode auth login`). If Cursor's encrypted login needs Keychain permission, its hint explains how to grant access.
 - This section describes the default login. Other Accounts: §15.
 
 Implementation note: endpoint shapes are undocumented. Verify request headers and response fields against CodexBar's sources (`Sources/CodexBarCore/Providers/{Claude,Codex}/`, `docs/codex.md`) before implementing.
@@ -114,7 +114,7 @@ Implementation note: endpoint shapes are undocumented. Verify request headers an
 
 - A fixed 5-minute poll per enabled Provider.
 - An extra refresh when the popover opens, throttled to at most once per 60 s per Provider.
-- A manual refresh button (same throttle).
+- A manual refresh button (same throttle, except Cursor's first retry after the Keychain consent hint).
 - Paused while the Mac sleeps or the screen is locked. On wake or unlock, refresh once.
 - Per-Account backoff when the server asks for it (`Retry-After`, 429).
 - Log ingestion runs on the same poll, and when the popover opens (cheap because it is incremental).

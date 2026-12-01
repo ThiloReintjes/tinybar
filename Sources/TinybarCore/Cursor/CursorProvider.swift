@@ -3,40 +3,79 @@ import SQLite3
 
 /// Cursor limits. Source order (as in CodexBar): Cursor.app's stored login → the cursor.com
 /// session cookie in a browser. Both are only read; an expired token is never refreshed
-/// (ADR 0001). Enabling Cursor in Settings is the consent to read its browser cookie (ADR 0005), since
-/// many Cursor users have no app login on this Mac.
+/// (ADR 0001). Enabling Cursor in Settings gives consent to read its encrypted login and its
+/// browser cookie (ADRs 0005 and 0014).
 public struct CursorProvider: UsageProvider {
     public let id = ProviderID.cursor
-    private let session: URLSession
+    public static let keychainConsentRequired = ProviderError.unexpected(
+        "Cursor's login is encrypted. Turn Cursor on in Settings to allow Keychain access.")
 
-    public init(session: URLSession = .tinybar) {
+    private let session: URLSession
+    private let storedToken: @Sendable () -> String?
+    private let browserCookie: @Sendable (String) -> String?
+    private let password: @Sendable (String, String) -> Data?
+    private let cache: SafeStorage.Cache
+    private let isOptedIn: @Sendable () -> Bool
+
+    public init(isOptedIn: @escaping @Sendable () -> Bool = { false }, session: URLSession = .tinybar) {
+        self.init(
+            session: session, storedToken: { CursorAppAuth.storedAccessToken() },
+            browserCookie: {
+                let name = CursorUsageAPI.sessionCookie
+                return BrowserCookies.find(domain: $0, required: [name])?.cookies[name]
+            },
+            password: SafeStorage.keychainPassword, cache: SafeStorage.shared, isOptedIn: isOptedIn)
+    }
+
+    init(
+        session: URLSession, storedToken: @escaping @Sendable () -> String?,
+        browserCookie: @escaping @Sendable (String) -> String?,
+        password: @escaping @Sendable (String, String) -> Data?,
+        cache: SafeStorage.Cache, isOptedIn: @escaping @Sendable () -> Bool
+    ) {
         self.session = session
+        self.storedToken = storedToken
+        self.browserCookie = browserCookie
+        self.password = password
+        self.cache = cache
+        self.isOptedIn = isOptedIn
     }
 
     /// Auto-enabled only when Cursor.app holds a login; the browser path is opt-in via Settings.
     public func isConfigured() -> Bool {
-        CursorAppAuth.storedAccessToken() != nil
+        storedToken() != nil
     }
 
     public func fetch() async throws -> ProviderSnapshot {
+        try await fetch(userInitiated: false)
+    }
+
+    public func fetch(userInitiated: Bool) async throws -> ProviderSnapshot {
         var lastError = ProviderError.notConfigured
-        if let stored = CursorAppAuth.storedAccessToken() {
-            if let token = CursorAppAuth.accessToken(stored),
-               let cookie = CursorAppAuth.cookieHeader(accessToken: token) {
+        let stored = storedToken()
+        let optedIn = isOptedIn()
+        if let stored {
+            let token: String?
+            do {
+                token = try CursorAppAuth.resolve(
+                    stored, readPassword: password, cache: cache, mayPrompt: userInitiated || optedIn)
+            } catch let error as ProviderError {
+                token = nil
+                lastError = error
+            }
+            if let token, let cookie = CursorAppAuth.cookieHeader(accessToken: token) {
                 do {
                     return try await CursorUsageAPI.fetch(cookieHeader: cookie, source: .cli, session: session)
                 } catch let error as ProviderError {
                     guard error == .loginExpired else { throw error }
                     lastError = error
                 }
-            } else {
-                lastError = .loginExpired
             }
         }
+        // Check now authorizes the encrypted app login only. The browser has its own Keychain item.
+        guard optedIn else { throw lastError }
         for domain in ["cursor.com", "www.cursor.com"] {
-            guard let found = BrowserCookies.find(domain: domain, required: [CursorUsageAPI.sessionCookie]),
-                  let value = found.cookies[CursorUsageAPI.sessionCookie]
-            else { continue }
+            guard let value = browserCookie(domain) else { continue }
             return try await CursorUsageAPI.fetch(
                 cookieHeader: "\(CursorUsageAPI.sessionCookie)=\(value)", source: .browser, session: session)
         }
@@ -46,6 +85,8 @@ public struct CursorProvider: UsageProvider {
 
 /// Cursor.app (a VS Code fork) keeps its login in `state.vscdb`, key `cursorAuth/accessToken`.
 enum CursorAppAuth {
+    private static let encryptedPrefix = "cursor-safe-storage:"
+
     static var stateDB: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Cursor/User/globalStorage/state.vscdb")
@@ -55,6 +96,39 @@ enum CursorAppAuth {
     static func storedAccessToken(db: URL = stateDB) -> String? {
         guard let token = readItem("cursorAuth/accessToken", db: db), !token.isEmpty else { return nil }
         return token
+    }
+
+    static func resolve(
+        _ stored: String, now: Date = Date(), readPassword: (String, String) -> Data?,
+        cache: SafeStorage.Cache, mayPrompt: Bool
+    ) throws -> String {
+        guard stored.hasPrefix(encryptedPrefix) else {
+            guard let token = accessToken(stored, now: now), cookieHeader(accessToken: token) != nil
+            else { throw ProviderError.loginExpired }
+            return token
+        }
+
+        guard mayPrompt else { throw CursorProvider.keychainConsentRequired }
+        let malformed = ProviderError.unexpected("Couldn't read Cursor's encrypted login. Open Cursor and sign in again.")
+        let prefix = encryptedPrefix + "v1:"
+        guard stored.hasPrefix(prefix), let envelope = Data(base64Encoded: String(stored.dropFirst(prefix.count))),
+              SafeStorage.validEnvelope(envelope)
+        else { throw malformed }
+
+        var foundKey = false
+        for account in ["Cursor Key", "Cursor"] {
+            guard let key = SafeStorage.key(
+                service: "Cursor Safe Storage", account: account, readPassword: readPassword, cache: cache)
+            else { continue }
+            foundKey = true
+            guard let plain = SafeStorage.decrypt(envelope, key: key), let token = String(data: plain, encoding: .utf8),
+                  cookieHeader(accessToken: token) != nil, HTTP.isHeaderSafe(token)
+            else { continue }
+            guard accessToken(token, now: now) != nil else { throw ProviderError.loginExpired }
+            return token
+        }
+        if foundKey { throw malformed }
+        throw ProviderError.unexpected("Allow Keychain access for 'Cursor Safe Storage' and relaunch Tinybar.")
     }
 
     /// The token if valid and not about to expire.
@@ -86,7 +160,7 @@ enum CursorAppAuth {
 
     /// Never lets SQLite write beside Cursor's database, including its WAL sidecars.
     static func readItem(_ key: String, db: URL = stateDB) -> String? {
-        CredentialDatabase.read(db) { handle in
+        CredentialDatabase.read(db, cloneFirst: true) { handle in
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(handle, "SELECT value FROM ItemTable WHERE key = ? LIMIT 1", -1, &stmt, nil) == SQLITE_OK else {
                 return nil
