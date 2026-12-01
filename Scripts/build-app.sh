@@ -8,8 +8,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product Tinybar --arch arm64 --arch x86_64
-BIN=".build/apple/Products/Release/Tinybar"
+BUILD=(swift build -c release --product Tinybar --arch arm64 --arch x86_64)
+"${BUILD[@]}"
+BIN="$("${BUILD[@]}" --show-bin-path)/Tinybar"
 
 APP="build/Tinybar.app"
 rm -rf "$APP"
