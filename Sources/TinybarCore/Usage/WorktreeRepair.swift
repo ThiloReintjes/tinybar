@@ -54,6 +54,12 @@ extension UsageStore {
         let name: String
     }
 
+    private struct CountedLogPrefix {
+        let path: String
+        let stamp: FileStamp
+        let offset: Int64
+    }
+
     /// Repairs old Project names from the logs that still exist. A kept Claude message can move
     /// on its own. Otherwise the logs must identify one destination for the whole daily row.
     public func repairWorktreeProjects(progress: (@Sendable (IngestProgress) -> Void)? = nil) throws {
@@ -64,24 +70,44 @@ extension UsageStore {
 
     func repairWorktreeProjects(roots: [(URL, LogSource)], progress: (@Sendable (IngestProgress) -> Void)? = nil) throws {
         guard try !hasRepairedWorktreeProjects() else { return }
-        var prefixes: [LogIdentity: [(stamp: FileStamp, offset: Int64)]] = [:]
-        for row in try db.run("SELECT path, provider, inode, size, mtime, offset FROM file_cursor") {
+        var prefixes: [LogIdentity: [CountedLogPrefix]] = [:]
+        let decoder = JSONDecoder()
+        for row in try db.run("SELECT path, provider, inode, size, mtime, offset, state FROM file_cursor") {
             guard let path = row[0].text, let source = row[1].text.flatMap(LogSource.init(rawValue:)) else { continue }
+            if source == .codex, let state = row[6].text,
+               let parser = try? decoder.decode(CodexLogParser.self, from: Data(state.utf8)), parser.hasReplayWatermark {
+                // Ingest may have skipped previously counted tokens when processing a rewrite.
+                continue
+            }
             let stamp = FileStamp(inode: row[2].int, size: row[3].int, mtime: row[4].int)
             let key = LogIdentity(source: source, inode: stamp.inode, name: (path as NSString).lastPathComponent)
-            prefixes[key, default: []].append((stamp, row[5].int))
+            prefixes[key, default: []].append(CountedLogPrefix(path: path, stamp: stamp, offset: row[5].int))
         }
         var files: [(path: String, source: LogSource, offset: Int64)] = []
+        var usedCursors: Set<String> = []
         for (root, source) in roots {
             try Self.walkJSONL(root.path) { path, stamp in
-                // Codex can archive a rollout by renaming it without changing its inode or filename.
                 let key = LogIdentity(source: source, inode: stamp.inode, name: (path as NSString).lastPathComponent)
+                guard let candidates = prefixes[key] else { return }
                 // As with incremental ingest, only an unchanged or grown file can supply a counted prefix.
-                let offset = prefixes[key]?.lazy
-                    .filter { stamp == $0.stamp || stamp.size > $0.stamp.size }
-                    .map(\.offset).max()
-                guard let offset, offset > 0, offset <= stamp.size else { return }
-                files.append((path, source, offset))
+                let matches = candidates.filter {
+                    $0.offset > 0 && $0.offset <= stamp.size && (stamp == $0.stamp || stamp.size > $0.stamp.size)
+                }
+                let prefix: CountedLogPrefix
+                if let exact = matches.first(where: { $0.path == path }) {
+                    prefix = exact
+                } else {
+                    // A rollout can move to its archive. Other paths with the same inode
+                    // and filename may be unread hard links.
+                    guard source == .codex else { return }
+                    let archived = matches.filter {
+                        Self.archivedCodexPath(for: $0.path) == path && Self.stamp($0.path) == nil
+                    }
+                    guard archived.count == 1, let match = archived.first else { return }
+                    prefix = match
+                }
+                guard usedCursors.insert(prefix.path).inserted else { return }
+                files.append((path, source, prefix.offset))
             }
         }
 

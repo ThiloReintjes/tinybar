@@ -1063,13 +1063,19 @@ public actor UsageStore {
     private func relocateArchivedCursors() throws {
         let paths = try db.run("SELECT path FROM file_cursor WHERE provider = 'codex'").compactMap { $0[0].text }
         for path in paths where Self.stamp(path) == nil {
-            var root = URL(fileURLWithPath: path).deletingLastPathComponent()
-            while root.path != "/", root.lastPathComponent != "sessions" { root.deleteLastPathComponent() }
-            guard root.lastPathComponent == "sessions" else { continue }
-            let archive = root.deletingLastPathComponent().appendingPathComponent("archived_sessions")
-            let file = archive.appendingPathComponent((path as NSString).lastPathComponent).path
-            if let stamp = Self.stamp(file) { _ = try codexCursor(path: file, stamp: stamp) }
+            if let file = Self.archivedCodexPath(for: path), let stamp = Self.stamp(file) {
+                _ = try codexCursor(path: file, stamp: stamp)
+            }
         }
+    }
+
+    static func archivedCodexPath(for path: String) -> String? {
+        let session = URL(fileURLWithPath: path)
+        var root = session.deletingLastPathComponent()
+        while root.path != "/", root.lastPathComponent != "sessions" { root.deleteLastPathComponent() }
+        guard root.lastPathComponent == "sessions" else { return nil }
+        let archive = root.deletingLastPathComponent().appendingPathComponent("archived_sessions")
+        return archive.appendingPathComponent(session.lastPathComponent).path
     }
 
     /// Archiving renames a rollout without changing its inode. Move its cursor and any frozen

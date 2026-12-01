@@ -303,7 +303,8 @@ private func writeRollout(
     #expect(try await store.daily(since: "2026-01-01") == old)
 }
 
-@Test func repairDoesNotTrustARewrittenLogPrefix() async throws {
+@Test(arguments: [false, true])
+func repairDoesNotTrustARewrittenLogPrefix(ingestRewrite: Bool) async throws {
     let dir = try tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     try writeRollout(in: dir, repo: "blog", at: "2026-09-25T12:00:00Z", tokens: 7)
@@ -328,10 +329,40 @@ private func writeRollout(
     #expect(changed.size == stamp.size)
     #expect(changed.mtime != stamp.mtime)
 
+    if ingestRewrite {
+        let result = try await store.ingestCodex(roots: [dir])
+        #expect(result.filesScanned == 1)
+        #expect(result.recordsAdded == 0)
+    }
     let old = try await store.daily(since: "2026-01-01")
     let repairStore = try UsageStore(path: url, projects: ProjectResolver(home: dir))
     try await repairStore.repairWorktreeProjects(roots: [(dir, .codex)])
     #expect(try await repairStore.daily(since: "2026-01-01") == old)
+}
+
+@Test func repairDoesNotCountAnUnreadHardLinkAsAnotherRollout() async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let at = "2026-09-25T12:00:00Z"
+    try writeRollout(in: dir, repo: "shop", at: at, tokens: 7)
+    try writeRollout(in: dir, repo: "blog", at: at, tokens: 7)
+    let url = dir.appendingPathComponent("db.sqlite")
+    let store = try UsageStore(path: url, projects: ProjectResolver(home: dir))
+    try await store.ingestCodex(roots: [dir])
+    let db = try SQLiteDB(path: url.path)
+    try db.exec("""
+    DELETE FROM meta WHERE key = 'worktree_projects';
+    DELETE FROM daily_usage WHERE project = 'blog';
+    UPDATE daily_usage SET project = 'app', input = 14 WHERE project = 'shop';
+    """)
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("blog-1234.jsonl"))
+    let copies = dir.appendingPathComponent("copies")
+    try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: false)
+    try FileManager.default.linkItem(at: dir.appendingPathComponent("shop-1234.jsonl"),
+                                   to: copies.appendingPathComponent("shop-1234.jsonl"))
+    let old = try await store.daily(since: "2026-01-01")
+    try await store.repairWorktreeProjects(roots: [(dir, .codex)])
+    #expect(try await store.daily(since: "2026-01-01") == old)
 }
 
 @Test func repairLeavesCodexAggregateWhenReplayCouldAlreadyBelongToLiveRepo() async throws {
