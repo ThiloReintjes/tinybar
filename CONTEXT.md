@@ -65,7 +65,9 @@ A single model response from a local coding CLI log or database, with its token 
 _Avoid_: Event, entry, log line
 
 **Project**:
-The code repository a Usage Record was produced in, identified by the git repository that contains the working directory.
+The code repository a Usage Record was produced in. A worktree belongs to its main repository.
+For deleted T3 Code and Codex worktrees, the working directory can identify the Project by
+repository name.
 _Avoid_: Workspace, folder, cwd
 
 **Provisional Day**:

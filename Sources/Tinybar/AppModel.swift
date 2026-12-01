@@ -82,7 +82,6 @@ final class AppModel {
     /// Counts sleeps and locks, so a refresh can tell it was interrupted.
     private var pauses = 0
     private var pendingRefreshThrottle: TimeInterval?
-    private var worktreeRepairFailed = false
     private var historyImportFailed = false
     private var initialImportFailed = false
     private var pendingIngest = LogWatcher.Changes.paths([])
@@ -509,23 +508,15 @@ final class AppModel {
         if !historyImportFailed {
             let firstImport = !((try? await store.hasCompletedInitialImport()) ?? false)
             var jobs: [HistoryImport.Job] = []
-            if !worktreeRepairFailed, !((try? await store.hasRepairedWorktreeProjects()) ?? true) {
-                jobs.append(.repairWorktreeProjects)
-            }
             if firstImport {
-                jobs.append(.importHistory)
+                jobs = [.importHistory]
             } else {
                 if !((try? await store.hasCompletedStatsBackfill()) ?? true) { jobs.append(.backfillStats) }
                 if !((try? await store.hasCompletedLongContextBackfill()) ?? true) { jobs.append(.backfillLongContext) }
+                if !((try? await store.hasCompletedOpenCodeImport()) ?? true) { jobs.append(.importOpenCode) }
+                if !((try? await store.unreadLogRoots().isEmpty) ?? true) { jobs.append(.importLogFolders) }
             }
-            if !((try? await store.hasCompletedOpenCodeImport()) ?? true) { jobs.append(.importOpenCode) }
-            if !firstImport, !((try? await store.unreadLogRoots().isEmpty) ?? true) { jobs.append(.importLogFolders) }
             for job in jobs {
-                if job.requiresWorktreeRepair, (try? await store.hasRepairedWorktreeProjects()) != true { continue }
-                if job.readsNewLogBytes, (try? await store.canIngestWhileRepairPending()) != true { continue }
-                // A successful initial import already tried OpenCode. Run it independently
-                // when log ingestion is deferred.
-                if firstImport, job == .importOpenCode, (try? await store.hasCompletedInitialImport()) == true { continue }
                 guard !isAsleep, !isLocked else { return }
                 importProgress = 0
                 let succeeded = await HistoryImport.run(job) { [weak self] fraction in
@@ -534,12 +525,8 @@ final class AppModel {
                 }
                 importProgress = nil
                 if !succeeded {
-                    if job == .repairWorktreeProjects {
-                        worktreeRepairFailed = true
-                        continue
-                    }
                     historyImportFailed = true
-                    initialImportFailed = firstImport
+                    initialImportFailed = job == .importHistory
                     break
                 }
             }
@@ -548,9 +535,7 @@ final class AppModel {
         // A failed initial import must not fall back to a heavy read in this process.
         // A failed backfill can wait for relaunch without stopping new usage from being counted.
         // A log folder its import didn't finish is as heavy as an initial import, so it waits too.
-        if !initialImportFailed, (try? await store.hasCompletedInitialImport()) == true,
-           (try? await store.canIngestWhileRepairPending()) == true,
-           (try? await store.unreadLogRoots().isEmpty) ?? true {
+        if !initialImportFailed, (try? await store.unreadLogRoots().isEmpty) ?? true {
             // A login folder or `cswap run` profile that appeared gets watched and read from now on.
             let roots = UsageStore.codexRoots + UsageStore.claudeRoots
             if roots != logRoots {

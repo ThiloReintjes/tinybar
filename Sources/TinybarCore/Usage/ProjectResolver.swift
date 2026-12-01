@@ -35,26 +35,11 @@ public final class ProjectResolver: @unchecked Sendable {
         project.isEmpty ? "No project" : (project as NSString).lastPathComponent
     }
 
-    /// What this resolver filed a missing directory under before it knew `AgentWorktree` layouts:
-    /// its last path component. Nil where that never applied.
-    func legacyName(for cwd: String) -> String? {
-        guard cwd.hasPrefix("/"), !project(for: cwd).hasPrefix("/") else { return nil }
-        let standardized = (cwd as NSString).standardizingPath
-        guard !fm.fileExists(atPath: standardized) else { return nil }
-        if let worktree = agentWorktree(at: standardized) {
-            // The old resolver could claim this path for an unrelated repository higher up.
-            let start = worktree.repo == nil ? standardized : worktree.parent
-            lock.lock(); defer { lock.unlock() }
-            if repository(containing: start) != nil { return nil }
-        }
-        return (standardized as NSString).lastPathComponent
-    }
-
     private func resolve(_ cwd: String) -> String {
         let standardized = (cwd as NSString).standardizingPath
         let worktree = agentWorktree(at: standardized)
         if let worktree, worktree.repo == nil { return Self.noProject }
-        // An agent's worktree is never inside the repo it checks out, so a repository found above it is unrelated.
+        // An agent's worktree is never inside the repo it checks out, so stop at its parent.
         if let repo = repository(containing: standardized, stoppingAt: worktree?.parent) { return repo }
         if !fm.fileExists(atPath: standardized) {
             return worktree?.repo ?? (standardized as NSString).lastPathComponent
@@ -63,20 +48,21 @@ public final class ProjectResolver: @unchecked Sendable {
     }
 
     private func agentWorktree(at path: String) -> AgentWorktree? {
-        if let worktree = AgentWorktree(path, home: home) { return worktree }
         // A log can spell the home path through a symlink. Canonicalizing a deleted
         // checkout cannot resolve that alias, but the home directory still exists.
-        for marker in ["/.t3/", "/.codex/"] {
-            guard let match = path.range(of: marker) else { continue }
-            let prefix = String(path[..<match.lowerBound])
-            guard !prefix.isEmpty, prefix != home else { continue }
-            let canonical = URL(fileURLWithPath: prefix).resolvingSymlinksInPath().path
-            if (canonical as NSString).standardizingPath == home { return AgentWorktree(path, home: prefix) }
+        // Check the deepest candidate first, since an alias can sit inside another worktree.
+        for component in path.split(separator: "/").reversed() where component == ".t3" || component == ".codex" {
+            let prefix = String(path[..<component.startIndex].dropLast())
+            let candidateHome = prefix.isEmpty ? "/" : prefix
+            guard let worktree = AgentWorktree(path, home: candidateHome) else { continue }
+            if candidateHome == home { return worktree }
+            let canonical = URL(fileURLWithPath: candidateHome).resolvingSymlinksInPath().path
+            if (canonical as NSString).standardizingPath == home { return worktree }
         }
         return nil
     }
 
-    private func repository(containing path: String, stoppingAt parent: String? = nil) -> String? {
+    private func repository(containing path: String, stoppingAt parent: String?) -> String? {
         var dir = path
         while dir != "/" && !dir.isEmpty && dir != parent {
             if let cached = cache[dir], cached.hasPrefix("/") { return cached }

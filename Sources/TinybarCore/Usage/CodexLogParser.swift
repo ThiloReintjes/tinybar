@@ -61,8 +61,6 @@ public struct CodexLogParser: Sendable, Codable {
     /// The cumulative total already counted when `replayThrough` was set.
     private var replaySeenTotal: [Int64]?
 
-    var hasReplayWatermark: Bool { replayThrough != nil || replayTotal != nil }
-
     /// Rebuild context from a rewritten file without counting its already-seen prefix again.
     init(replaying previous: CodexLogParser) {
         if let pending = previous.replayTotal {
