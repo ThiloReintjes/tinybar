@@ -74,9 +74,8 @@ and add `--zap` to also delete your history and settings.
   database, so they survive Claude Code deleting transcripts after 30 days. Gemini, Cursor and
   Copilot show limits only.
 - **Stats.** A separate window with token totals for all four providers, plus agent hours, tool
-  calls, lines added, commands and languages from Claude Code and Codex. **Plans** shows recent
-  Grok and OpenCode Go usage and compares what Claude and Codex get you at API prices and how
-  their models score on
+  calls, lines added, commands and languages from Claude Code and Codex. **Plans** compares what
+  Claude and Codex get you at API prices and how their models score on
   [Artificial Analysis](https://artificialanalysis.ai). **Copy image** puts a card on your clipboard.
 - **Alerts.** A notification at 90% and 95% of a window, and when a nearly used-up window resets.
 

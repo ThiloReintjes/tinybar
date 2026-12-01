@@ -439,10 +439,9 @@ a message seen again is replaced by its complete copy.
 
 ## 14. Plans (ADR 0008)
 
-A page of the Stats window. For Claude and Codex it turns each weekly Limit Window into API
-dollars, then compares the models. For OpenCode Go and Grok it shows the last seven days of tokens
-and known cost. OpenCode Go limits differ by model at the same price (ADR 0009), and Grok's pool
-also covers use outside Build (ADR 0012). The page has a fixed time span, so the range picker hides.
+A page of the Stats window, for Claude and Codex (Gemini and Cursor have no token logs, and OpenCode Go limits differ by model at the same price, ADR 0009). It turns
+each weekly Limit Window into API dollars, then compares the models. The range picker doesn't apply
+and hides.
 
 - **Reading**: after each ingest, a fresh snapshot's weekly account-wide window updates its
   `limit_reading` row when its share rises, with the time of that reading. A Reset within an hour of

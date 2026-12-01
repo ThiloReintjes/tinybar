@@ -41,7 +41,7 @@ against the mock's tokens and the costs Grok recorded.
 - T3 Code's session-based key can count a fork's copied turns again, and it can
   count a folded subagent in both sessions. Tinybar deduplicates both cases.
 - Grok and OpenCode Go join Stats token totals. Only Claude Code and Codex
-  supply Activity. Plans shows recent Grok and OpenCode Go tokens and cost.
+  supply Activity.
 - Grok keeps keys and the token and cost contributions needed to deduplicate
   history, consistent with the Claude and OpenCode exceptions in
   [ADR 0003](0003-daily-aggregates.md). Prompts and responses stay out of SQLite.

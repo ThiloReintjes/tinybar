@@ -30,15 +30,14 @@ struct CountingNotes: View {
                 tokens have no recorded price. Your subscription doesn't charge per token.
                 """)
             note("Plans", """
-                For Claude and Codex, Plans divides what your logged use this week would cost at API \
+                The Plans page in Stats divides what your logged use this week would cost at API \
                 prices by the share of your weekly limit it took. That gives a full week in dollars. \
                 Logs don't say which account made a request, so several accounts count as one, by \
                 the shares they used between them. \
                 Per $1 uses the plan's US list price and assumes you use your whole limit. \
                 Scores, task costs and minutes come from the Artificial Analysis Intelligence Index \
                 at maximum effort, not your work. Each plan's headline uses its best value: the \
-                most tasks among models within \(Int(PlanValue.bestValuePoints)) points of the top score. \
-                For Grok and OpenCode Go it shows the last seven days of tokens and known cost.
+                most tasks among models within \(Int(PlanValue.bestValuePoints)) points of the top score.
                 """)
             note("Stats", activity)
             note("Your data", """

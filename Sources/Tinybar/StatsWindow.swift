@@ -123,7 +123,7 @@ struct StatsView: View {
             .padding(.trailing, 20)
             .frame(height: 52)
 
-            StatsCard(summary: summary, importing: model.importProgress, palette: palette, page: page, plans: model.plans, recentUsage: model.recentPlanUsage,
+            StatsCard(summary: summary, importing: model.importProgress, palette: palette, page: page, plans: model.plans,
                       forward: forward, loadFailed: loadFailed, summaryRevision: summaryRevision) { name in
                 picked = picked == name ? nil : name
             }
@@ -163,7 +163,7 @@ struct StatsView: View {
     }
 
     private func copy() {
-        guard let summary, let image = StatsCard.image(summary, page: page, plans: model.plans, recentUsage: model.recentPlanUsage, scheme: scheme) else { return }
+        guard let summary, let image = StatsCard.image(summary, page: page, plans: model.plans, scheme: scheme) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([image])
         copied = true
@@ -225,7 +225,6 @@ struct StatsCard: View {
     let palette: StatsPalette
     var page: StatsPage = .overview
     var plans: [PlanRow] = []
-    var recentUsage: [ProviderID: UsageSummary] = [:]
     /// The page came after the previous one: it enters from the right.
     var forward = true
     var loadFailed = false
@@ -310,7 +309,7 @@ struct StatsCard: View {
                     case .commands: CommandsPage(summary: s, palette: palette).padding(.top, 18)
                     case .models: ModelsPage(summary: s, palette: palette).padding(.top, 22)
                     case .languages: LanguagesPage(summary: s, palette: palette).padding(.top, 18)
-                    case .plans: PlansPage(plans: plans, recentUsage: recentUsage, palette: palette).padding(.top, 18)
+                    case .plans: PlansPage(plans: plans, palette: palette).padding(.top, 18)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -361,9 +360,8 @@ struct StatsCard: View {
 
     /// The card as an image at twice its size, for the clipboard.
     @MainActor
-    static func image(_ summary: StatsSummary, page: StatsPage = .overview, plans: [PlanRow] = [],
-                      recentUsage: [ProviderID: UsageSummary] = [:], scheme: ColorScheme) -> NSImage? {
-        let renderer = ImageRenderer(content: StatsCard(summary: summary, importing: nil, palette: StatsPalette(scheme), page: page, plans: plans, recentUsage: recentUsage)
+    static func image(_ summary: StatsSummary, page: StatsPage = .overview, plans: [PlanRow] = [], scheme: ColorScheme) -> NSImage? {
+        let renderer = ImageRenderer(content: StatsCard(summary: summary, importing: nil, palette: StatsPalette(scheme), page: page, plans: plans)
             .environment(\.colorScheme, scheme))
         renderer.scale = 2
         return renderer.nsImage

@@ -574,13 +574,6 @@ final class AppModel {
         await refreshPlanValues(store)
     }
 
-    var recentPlanUsage: [ProviderID: UsageSummary] {
-        providerUsage.filter { !$0.key.hasActivity }.compactMapValues { ranges in
-            guard let week = ranges[.week], week.totalTokens > 0 else { return nil }
-            return week
-        }
-    }
-
     /// Notes each Account's fresh weekly reading, then works out what the plans buy (SPEC §14).
     private func refreshPlanValues(_ store: UsageStore) async {
         var readings: [ProviderID: [LimitReading]] = [:]
