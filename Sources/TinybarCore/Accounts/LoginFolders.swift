@@ -193,6 +193,11 @@ public enum AddedLoginFolders {
 
     /// Which CLIs a folder holds a login for, if any: the check made before adding one.
     public static func providers(in url: URL, hasLogin: ((ProviderID, URL) -> Bool)? = nil) -> [ProviderID] {
+        let cli = nativeProviders(in: url, hasLogin: hasLogin)
+        return cli + CLIProxyAPI.providers(in: url).filter { !cli.contains($0) }
+    }
+
+    public static func nativeProviders(in url: URL, hasLogin: ((ProviderID, URL) -> Bool)? = nil) -> [ProviderID] {
         LoginFolderKind.all.filter { $0.holdsFiles(url) && (hasLogin?($0.provider, url) ?? $0.hasLogin(url)) }.map(\.provider)
     }
 
@@ -204,9 +209,11 @@ public enum AddedLoginFolders {
         let lines = kinds.map { "- \($0.cli): \($0.variable), holding \($0.files.joined(separator: " or "))" }.joined(separator: "\n")
         return """
         Find every login folder on this Mac for the CLIs below that Tinybar doesn't read yet, and \
-        add it. Tinybar already reads each CLI's default folder and \(homes).
+        add it. Tinybar already reads each CLI's default folder and \(homes), plus ~/.cli-proxy-api.
 
         \(lines)
+        - CLIProxyAPI: the `auth-dir` in its config (Homebrew: `$(brew --prefix)/etc/cliproxyapi.conf`; \
+        otherwise the `config.yaml` it was started with, or `-config <path>`), holding `claude-*.json` or `codex-*.json`.
 
         Search for those variables in shell startup files, aliases and launch agents, and for app \
         and account-switcher folders under ~/Library/Application Support, ~/.config and \

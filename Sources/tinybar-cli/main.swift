@@ -64,6 +64,21 @@ func printLimits(browser: Bool, swap: Bool, optedIn: Bool) async {
             print("\(folder.provider.displayName) \(folder.place) error: \(error.localizedDescription)")
         }
     }
+    let proxyLogins = CLIProxyAPI.find(added: added).logins
+    for provider in [ProviderID.claude, .codex] where only == nil || only == provider.rawValue {
+        let logins = proxyLogins.filter { $0.provider == provider }
+        let accounts = AccountRoster.merge(logins.map { $0.account() })
+        for (login, account) in zip(logins, accounts) {
+            let label = "\(provider.displayName) CLIProxyAPI \(account.displayName)"
+            do {
+                let snapshot = try await login.source.fetch()
+                print(label)
+                printWindows(snapshot)
+            } catch {
+                print("\(label) error: \(error.localizedDescription)")
+            }
+        }
+    }
     if only == nil || only == ProviderID.copilot.rawValue {
         for user in CopilotProvider(isOptedIn: { optedIn }).otherUsers() {
             guard let account = await user.account() else { print("Copilot \(user.place): no Copilot plan"); continue }

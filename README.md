@@ -60,9 +60,10 @@ and add `--zap` to also delete your history and settings.
   and a notch in the bar marks where an even pace would be.
 - **One ring in the menu bar** for the limit closest to running out, or the one you pin.
 - **Several accounts.** Other Claude, Codex, Grok and Copilot logins in your home folder are picked up by
-  themselves (`~/.claude_personal`, `~/.codex_alt`), so are the Copilot CLI's users, and, once you turn Copilot on in
-  Settings, the users `gh` is signed in as, and accounts from
-  [claude-swap](https://github.com/realiti4/claude-swap) if you turn that on in Settings. Each subscription's
+  themselves (`~/.claude_personal`, `~/.codex_alt`), along with the Copilot CLI's users and Claude and
+  Codex accounts [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) keeps in `~/.cli-proxy-api`.
+  Turn on Copilot in Settings to include the users `gh` is signed in as. The Claude page lets you
+  turn on [claude-swap](https://github.com/realiti4/claude-swap). Each subscription's
   page in Settings lists every login and where it's read from. A login kept anywhere else can be added under
   Settings → Other logins, or found by your agent: **Copy prompt for your agent** and paste it into Claude Code or Codex. A subscription's
   number becomes the average of what they have left, with a bar showing each one. Its page lists them all.

@@ -33,6 +33,17 @@ public struct Account: Sendable, Identifiable {
 
     public var isStale: Bool { error != nil }
     public var displayName: String { alias ?? name }
+
+    /// Use a fresh reading of this same Account while its preferred login is stale.
+    public func usingFreshReading(from fallback: Account?) -> Account {
+        guard isStale, let fallback, fallback.id == id, !fallback.isStale,
+              let reading = fallback.snapshot else { return self }
+        var account = self
+        account.snapshot = reading
+        account.error = nil
+        account.loginHint = fallback.loginHint
+        return account
+    }
 }
 
 /// Who a login belongs to, read from what the CLI keeps beside its token. Two logins with the same

@@ -507,9 +507,14 @@ private struct ProviderPage: View {
                 }
             }
 
-            if let error = state?.error {
-                // The only Account may be a login folder, which `claude` alone wouldn't renew.
-                StaleBanner(id: id, error: error, since: snapshot?.fetchedAt, hint: state?.hasSeveralAccounts == true ? nil : state?.accounts.first?.loginHint)
+            if let state, let error = state.error {
+                let messages = Set(state.accounts.compactMap { account in
+                    account.error.map { StaleText.long(id: id, error: $0, hint: account.loginHint) }
+                })
+                let message = messages.count > 1
+                    ? "Couldn't refresh these accounts. See each account below for details."
+                    : messages.first ?? StaleText.long(id: id, error: error)
+                StaleBanner(message: message, since: snapshot?.fetchedAt)
             }
 
             if state?.hasSeveralAccounts == true, let state {
@@ -581,7 +586,8 @@ private struct AccountList: View {
     private func details(_ account: Account) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let error = account.error {
-                StaleBanner(id: id, error: error, since: account.snapshot?.fetchedAt, hint: account.loginHint)
+                StaleBanner(message: StaleText.long(id: id, error: error, hint: account.loginHint),
+                            since: account.snapshot?.fetchedAt)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
             }
@@ -814,14 +820,11 @@ private struct QuietIncident: View {
 }
 
 private struct StaleBanner: View {
-    let id: ProviderID
-    let error: ProviderError
+    let message: String
     let since: Date?
-    var hint: String?
     @State private var copied = false
 
     var body: some View {
-        let message = StaleText.long(id: id, error: error, hint: hint)
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
@@ -1393,6 +1396,7 @@ private struct AccountsSection: View {
     private enum Row: Hashable {
         case main
         case folder(LoginFolder)
+        case proxy(ProxyLogin, name: String)
         case swap
         case user(id: String, name: String, place: String)
     }
@@ -1401,6 +1405,9 @@ private struct AccountsSection: View {
     private var rows: [Row] {
         var rows: [Row] = [.main]
         rows += model.loginFolders.filter { $0.provider == id }.map(Row.folder)
+        let proxyLogins = model.proxyScan.logins.filter { $0.provider == id }
+        let proxyNames = AccountRoster.merge(proxyLogins.map { $0.account() })
+        rows += zip(proxyLogins, proxyNames).map { .proxy($0, name: $1.displayName) }
         if id == .claude, model.isClaudeSwapInstalled { rows.append(.swap) }
         if id == .copilot {
             rows += (model.providers[id]?.accounts ?? []).compactMap { account in
@@ -1434,6 +1441,20 @@ private struct AccountsSection: View {
                                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                         }
                     }
+                case let .proxy(login, name):
+                    AccountSourceRow(
+                        id: login.provider, name: name,
+                        detail: login.folder.path == CLIProxyAPI.defaultFolder().path
+                            ? "Read from CLIProxyAPI"
+                            : "Read from CLIProxyAPI in \(Paths.abbreviated(login.folder))",
+                        first: i == 0)
+                    {
+                        Toggle("", isOn: Binding(
+                            get: { settings.isProxyLoginEnabled(login) },
+                            set: { model.setProxyLogin(login, enabled: $0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                            .accessibilityLabel(name)
+                    }
                 case let .user(_, name, place):
                     AccountSourceRow(id: id, name: name, detail: place, first: i == 0) {
                         EmptyView()
@@ -1453,14 +1474,25 @@ private struct AccountsSection: View {
 
     /// Where else Tinybar looks for this subscription's logins.
     private var footer: String {
-        if id == .claude, let error = model.claudeSwapError { return "claude-swap: \(error)." }
         var parts: [String] = []
         if let prefix = LoginFolderKind.of(id)?.homePrefix {
             parts.append("Folders in your home starting with \(prefix) are read too.")
         }
         if id == .copilot { parts.append("So is every user the Copilot CLI and gh are signed in as.") }
         parts.append("Add a login kept elsewhere under Other logins in Settings.")
-        if id == .claude, model.isClaudeSwapInstalled {
+        if id == .claude || id == .codex {
+            if model.proxyScan.folders.contains(where: \.isDefault) {
+                parts.append("Accounts CLIProxyAPI keeps in ~/.cli-proxy-api are read too.")
+            }
+            if let count = model.proxyUnreadable[id]?.count, count > 0 {
+                parts.append(count == 1
+                    ? "Tinybar couldn't read 1 CLIProxyAPI file."
+                    : "Tinybar couldn't read \(count) CLIProxyAPI files.")
+            }
+        }
+        if id == .claude, let error = model.claudeSwapError {
+            parts.append("claude-swap: \(error).")
+        } else if id == .claude, model.isClaudeSwapInstalled {
             parts.append("claude-swap may renew idle logins itself when Tinybar asks for their limits.")
         }
         return parts.joined(separator: " ")
@@ -1473,22 +1505,27 @@ private struct OtherLoginsSection: View {
     let model: AppModel
     @State private var copied = false
 
+    private var addedProxyFolders: [URL] { model.proxyScan.folders.filter { !$0.isDefault && $0.hasLogins }.map(\.url) }
+
     var body: some View {
         SettingsSection(
             "Other logins",
             footer: "For a login kept outside the folders Tinybar looks in, like another app's CODEX_HOME. Your coding agent can find them from the prompt.")
         {
-            ForEach(Array(model.addedFoldersWithoutLogin.enumerated()), id: \.element) { i, url in
+            let folders = addedProxyFolders + model.addedFoldersWithoutLogin
+            ForEach(Array(folders.enumerated()), id: \.element) { i, url in
+                let place = Paths.abbreviated(url)
+                let isProxy = addedProxyFolders.contains(url)
                 AccountSourceRow(
-                    id: nil, name: Paths.abbreviated(url),
-                    detail: Paths.isDefaultConfigDir(url) ? "A default login, read already" : "No login Tinybar can read here",
+                    id: nil, name: isProxy ? "CLIProxyAPI · \(place)" : place,
+                    detail: addedFolderDetail(url, isProxy: isProxy),
                     first: i == 0)
                 {
                     RemoveButton { model.removeLoginFolder(url) }
                 }
             }
             VStack(spacing: 0) {
-                if !model.addedFoldersWithoutLogin.isEmpty { Divider().padding(.leading, 14) }
+                if !folders.isEmpty { Divider().padding(.leading, 14) }
                 HStack {
                     Button("Add folder…") { LoginFolderPicker.choose(model: model) }
                         .help("A login folder kept anywhere else, like a CODEX_HOME")
@@ -1513,6 +1550,12 @@ private struct OtherLoginsSection: View {
                 copied = false
             }
         }
+    }
+
+    private func addedFolderDetail(_ url: URL, isProxy: Bool) -> String {
+        if isProxy { return "Added folder" }
+        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url)
+            ? "A default login, read already" : "No login Tinybar can read here"
     }
 
     /// Where Tinybar's settings live, for the agent's `defaults write`.
@@ -1573,7 +1616,7 @@ private enum LoginFolderPicker {
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         panel.prompt = "Add"
-        panel.message = "Choose a folder holding a Claude Code, Codex, Grok, Copilot CLI or OpenCode login."
+        panel.message = "Choose a folder holding a Claude Code, Codex, Grok, Copilot CLI, OpenCode or CLIProxyAPI login."
         let check = FolderCheck()
         self.check = check
         panel.delegate = check
@@ -1588,13 +1631,14 @@ private enum LoginFolderPicker {
     private final class FolderCheck: NSObject, NSOpenSavePanelDelegate {
         func panel(_ sender: Any, validate url: URL) throws {
             // A CLI's default folder can still hold another CLI's login.
-            let held = AddedLoginFolders.providers(in: url)
-            if held.isEmpty ? Paths.isDefaultConfigDir(url) : held.allSatisfy({ Paths.isDefaultConfigDir(url, of: $0) }) {
-                throw refusal("Tinybar already reads this login: it's a CLI's default one.")
+            let native = AddedLoginFolders.nativeProviders(in: url)
+            if native.contains(where: { !Paths.isDefaultConfigDir(url, of: $0) }) { return }
+            let isDefaultProxyFolder = CLIProxyAPI.isDefaultFolder(url)
+            if !isDefaultProxyFolder && !CLIProxyAPI.providers(in: url).isEmpty { return }
+            if isDefaultProxyFolder || Paths.isDefaultConfigDir(url) {
+                throw refusal("Tinybar already reads this folder automatically.")
             }
-            if held.isEmpty {
-                throw refusal("There's no login Tinybar can read in this folder. Choose the folder a CLI keeps its login in, like a CODEX_HOME.")
-            }
+            throw refusal("There's no login Tinybar can read in this folder. Choose the folder a CLI keeps its login in, like a CODEX_HOME.")
         }
 
         private func refusal(_ message: String) -> NSError {
