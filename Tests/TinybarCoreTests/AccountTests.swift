@@ -80,6 +80,12 @@ private func account(
         == "Claude Code-credentials-d5f19101")
 }
 
+@Test func theDefaultLoginsKeychainItemFollowsClaudeConfigDir() {
+    #expect(ClaudeCredentials.keychainServices(folder: nil, env: [:]) == ["Claude Code-credentials"])
+    #expect(ClaudeCredentials.keychainServices(folder: nil, env: ["CLAUDE_CONFIG_DIR": "/Users/me/.claude_side"])
+        == ["Claude Code-credentials-d5f19101"])
+}
+
 // MARK: Merging
 
 @Test func theSameLoginFoundTwiceIsOneAccount() {

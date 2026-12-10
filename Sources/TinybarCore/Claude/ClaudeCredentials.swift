@@ -5,7 +5,8 @@ import Foundation
 /// Sources, in order:
 /// 1. The login in `<config dir>/.credentials.json`, while it's unexpired.
 /// 2. Otherwise, whichever login expires later: the one in the file or the Keychain item
-///    `Claude Code-credentials`, read via `/usr/bin/security`.
+///    `Claude Code-credentials` (suffixed like a folder's when `CLAUDE_CONFIG_DIR` is set), read via
+///    `/usr/bin/security`.
 ///    Claude Code itself writes the item with that tool, so it is already on the item's access
 ///    list and reading through it does not show a password prompt, unlike a direct
 ///    Security.framework read from Tinybar's own binary.
@@ -41,18 +42,28 @@ public struct ClaudeCredentials: Sendable {
         return "\(keychainService)-\(sha256Hex(folder.path.precomposedStringWithCanonicalMapping).prefix(8))"
     }
 
+    /// The Keychain items a login may be in. Claude Code run with `CLAUDE_CONFIG_DIR` set names the
+    /// default login's item after that folder too, never the plain one.
+    static func keychainServices(folder: URL?, env: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        if let folder { return [keychainService(folder: folder)] }
+        guard env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces).isEmpty == false else { return [keychainService] }
+        return Paths.claudeConfigDirs(env: env).map { keychainService(folder: $0) }
+    }
+
     /// With `folder`, a login in that config folder; without, the default login.
     public static func hasStoredLogin(folder: URL? = nil) -> Bool {
         if credentialFiles(folder: folder).contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return true }
-        // Attribute-only lookup: never touches the secret, never prompts.
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        p.arguments = ["find-generic-password", "-s", keychainService(folder: folder)]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        p.waitUntilExit()
-        return p.terminationStatus == 0
+        return keychainServices(folder: folder).contains { service in
+            // Attribute-only lookup: never touches the secret, never prompts.
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+            p.arguments = ["find-generic-password", "-s", service]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run() } catch { return false }
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
     }
 
     public static func load(folder: URL? = nil) throws -> ClaudeCredentials {
@@ -60,8 +71,8 @@ public struct ClaudeCredentials: Sendable {
         if let file, !file.isExpired { return file }
         // Claude Code on macOS keeps its login in the Keychain, so a `.credentials.json` beside it can
         // hold only MCP logins, or an expired copy from an older install.
-        let keychain = try readKeychain(service: keychainService(folder: folder)).flatMap { try? parse($0) }
-        guard let login = freshest([file, keychain].compactMap(\.self)) else { throw ProviderError.notConfigured }
+        let keychain = try keychainServices(folder: folder).compactMap { try readKeychain(service: $0).flatMap { try? parse($0) } }
+        guard let login = freshest([file].compactMap(\.self) + keychain) else { throw ProviderError.notConfigured }
         return login
     }
 
