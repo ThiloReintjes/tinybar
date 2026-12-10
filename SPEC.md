@@ -15,7 +15,7 @@ Vocabulary: see [CONTEXT.md](./CONTEXT.md). Decisions: [docs/adr/](./docs/adr), 
 
 **Non-goals (v1)**
 - Providers other than Claude, Codex, Gemini, Cursor, OpenCode Go, Copilot and Grok. Kimi comes later.
-- Token history for Gemini and Cursor (neither keeps usable local logs; limits only).
+- Token history for Cursor (no usable local logs; limits only).
 - Refreshing tokens or writing to CLI credential files (ADR 0001).
 - Token usage from web/desktop chat apps (no local logs).
 - Historical pricing.
@@ -69,7 +69,7 @@ Google stopped serving Gemini CLI OAuth to individual, AI Pro and Ultra accounts
 1. **Antigravity CLI**: a short-lived `agy -p /usage --output-format json`, run in an empty temporary directory with logging off. It is the CLI's built-in usage command: no model turn, no tokens. `agy` uses and refreshes its own login; Tinybar never reads Google tokens.
 
 Displayed: the "Gemini Models" 5h and weekly windows, plus Antigravity's "Claude and GPT models" 5h and weekly windows as model-specific windows. No plan name (the report has none).
-Enabled automatically when `agy` and `~/.gemini/antigravity-cli` exist.
+Enabled automatically when `agy` and `~/.gemini/antigravity-cli` exist. Token history from the CLI's conversation databases (§9, ADR 0017), priced from models.dev's `google` models.
 
 ### Cursor
 1. **Cursor.app login**: `cursorAuth/accessToken` from a private snapshot of `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` and its WAL, when present. Tinybar retries the snapshot once if either file changes while copying. It sends the token as the `WorkosCursorSessionToken=<userID>::<token>` cookie and skips it within 60 s of expiry. For a `cursor-safe-storage:v1:` token, it reads the `Cursor Safe Storage` Keychain item only after Cursor is turned on in Settings or on a manual **Check now** (ADR 0014).
@@ -230,8 +230,10 @@ view, so switching never resizes anything. Only the page in view is built, and t
 
 - **Grok**: `$GROK_HOME/sessions/<encoded cwd>/<session>/updates.jsonl` (`~/.grok/sessions` by default). Percent-decode the working directory, or read the folder's `.cwd` for a long path. Count only complete `turn_completed` lines with usage, one record per reported model. Input excludes cache reads and writes, and output includes reasoning. The CLI's `costUsdTicks` gives USD at 10¹⁰ ticks per dollar. Cost is absent for incomplete usage or when any call's cost is unreported, including zero. A turn counts once per prompt ID, agent timestamp and model, even when a fork copies it under a new session ID. Count subagents in their own sessions and subtract their usage from a parent turn that folded it in (ADR 0015). No Activity.
 
+- **Gemini**: the Antigravity CLI's `~/.gemini/antigravity-cli/conversations/<id>.db`, and the `conversations` of each added folder agy keeps its state in (§15), one SQLite database per conversation, read as a copy of the database and its WAL (a clone on APFS). Each `gen_metadata` row is one model request, a protobuf that lists the steps it produced and names the model. Its first step's `metadata` holds the completion time and the request's usage, written together: input without cache reads, cache reads, and output including thinking. A request counts once that step has completed, on the local day it completed, once per API response id, even when two folders hold the conversation. The working directory comes from `trajectory_metadata_blob`. A request's blob can hold its whole prompt (tens of MB with inline video), so only the fields needed are read from it. Each read starts at the first request that hadn't finished and is skipped while the database and WAL are unchanged (ADR 0017). No Activity.
+
 Verify parsing against CodexBar's `Sources/CodexBarCore/Vendored/CostUsage/` for Claude and Codex,
-and against real CLI files for Grok.
+and against real CLI files for Grok and the Antigravity CLI.
 
 ### Ingestion
 - **First launch**: import all available logs once, in the background at low priority (`.utility`), with progress shown in the popover.
@@ -245,6 +247,7 @@ and against real CLI files for Grok.
 - `claude_message(id, …, stats)`: the tokens and Activity counted per Claude message id, for de-duplication. Ids older than 90 days are pruned once a day; daily totals are kept.
 - `grok_cursor`, `grok_record`, `grok_key`, `grok_child` hold Grok offsets, per-turn tokens and logged cost, deduplication keys, and subagent links. Keys are kept because a fork can copy a turn of any age.
 - `opencode_message(key)`: the OpenCode responses already counted, kept for good as a fork can copy a message of any age.
+- `gemini_cursor(path, inode, stamp, next)` and `gemini_response(key)`: per Antigravity conversation, the database's and WAL's size and mtime at the last read and the first request not finished then; and the response ids already counted, kept for good like OpenCode's.
 - `daily_stat(day, provider, model, key, value)`: Activity counters (§13, ADR 0006), sums except `context.max`. Every counter is kept per model, including `hour.HH` (responses started in that hour) and `tokens.hour.HH` (their tokens), `cmd.*` (Shell Commands: `cmd.prog.<program>`, `cmd.git.<subcommand>` and habit counts) and `ext.added|removed|edits.<extension>`.
 - `claude_event(id, day)`: Claude Prompts, edit results and Compactions already counted, pruned with message ids.
 - `daily_long_context(day, provider, model, project, band, …tokens)`: the part of `daily_usage` from long requests, for Long-context Prices (§10).
@@ -275,7 +278,7 @@ and against real CLI files for Grok.
 - Always use **current** prices, computed from stored token counts at display time.
 - **Long-context Prices**: models.dev lists context tiers (`cost.tiers`, `type: "context"`; older entries `context_over_200k`). A request whose context (input + cache write + cache read) is over a tier's size is priced at that tier entirely. When read, each request over 100K is filed in one **Context Band**, the largest of 100K, 200K, 272K, 400K and 1M its context exceeds. At display time a band takes the highest tier at or below its size, so a tier at a band size is exact and one between bands applies from the next band up.
 - **Grok** uses the cost logged by the CLI in place of models.dev rates. When some turns have no price, the total shows the known cost with a plus sign.
-- The prices cache records its format; a cache from before tiers is used but fetched again at once.
+- The prices cache records its format; a cache from before tiers or Gemini's prices is used but fetched again at once.
 - Theoretical Cost is not what the user paid; the UI labels it "API-equivalent".
 
 ## 11. Distribution
@@ -298,7 +301,7 @@ and against real CLI files for Grok.
 
 ## 12. Later (explicitly deferred)
 
-Kimi provider; token history for other CLIs; OpenCode usage routed to other subscriptions; Activity for OpenCode; a second Account for Cursor, Gemini, OpenCode Go, Copilot and Grok; token history for Copilot; Copilot budgets from github.com; Grok's shares per product, prepaid balance and reset coupons; token refresh (would need a new ADR); historical pricing; Activity for Gemini and Cursor (no local logs).
+Kimi provider; token history for other CLIs; OpenCode usage routed to other subscriptions; Activity for OpenCode; a second Account for Cursor, Gemini, OpenCode Go, Copilot and Grok; token history for Copilot; Copilot budgets from github.com; Grok's shares per product, prepaid balance and reset coupons; token refresh (would need a new ADR); historical pricing; Activity for Gemini (its conversations are read for tokens only) and Cursor (no local logs).
 
 ## 13. Stats window
 
@@ -439,7 +442,7 @@ a message seen again is replaced by its complete copy.
 
 ## 14. Plans (ADR 0008)
 
-A page of the Stats window, for Claude and Codex (Gemini and Cursor have no token logs, and OpenCode Go limits differ by model at the same price, ADR 0009). It turns
+A page of the Stats window, for Claude and Codex (Gemini's report names no plan, Cursor has no token logs, and OpenCode Go limits differ by model at the same price, ADR 0009). It turns
 each weekly Limit Window into API dollars, then compares the models. The range picker doesn't apply
 and hides.
 
@@ -501,6 +504,7 @@ A Provider has one or more Accounts, and its own Limit Windows are their Pool. W
    - **Copilot**: `<folder>/config.json` names the Copilot CLI's user. Its token is the file's, or `gh`'s for the same user, or, for a folder the user added, the Keychain's, which may ask. An editor plugin's or `gh`'s other logins never stand in for a folder's. The fix: `COPILOT_HOME=~/.copilot_work copilot login`.
    - **OpenCode Go**: a data folder (`$XDG_DATA_HOME/opencode`) holding `opencode.db` or `auth.json`, read as the default one is (§4). The home folder names none of these, so they are only added. Limits only: token history stays with the default database.
    - **Added folders**: a login kept anywhere else (another tool's store, a `CODEX_HOME` in `~/.config`) is added by hand, never searched for: Tinybar doesn't depend on where other apps keep theirs. Settings → Other logins has **Add folder…**, a folder picker that turns down a folder with no login, and **Copy prompt for your agent**, a prompt for the user's coding agent to find such folders by checking only that the files exist, and add each with `defaults write <domain> addedLoginFolders -array-add <path>`. The prompt, the picker's check and the home-folder names all come from one table of CLIs; the prompt and picker also recognize CLIProxyAPI folders. The list is read afresh on every check, so a folder added from outside shows up on the next one. One folder can hold several CLIs' logins; `auth.json` is Codex's, Grok's and OpenCode's, so each CLI's own reading decides. Added folders are read like the others, Claude's and Codex's logs count (§9), and the fix for an expired login names the whole path. One without a login stays listed as such until removed.
+   - **Log folders**: a second, smaller table lists CLIs whose logs, but no login Tinybar reads, can live elsewhere. Today that is the Antigravity CLI, which another app can point at its own state folder with `--gemini-dir` and `--app-data-dir`. An added folder holding `conversations/` and `conversation_summaries.db` or `installation_id` counts its conversations for Gemini tokens (§9) and is watched like the default one. It makes no Account: Gemini's limits stay with `agy -p /usage`. The picker accepts such a folder, the prompt lists it from the same table, and Other logins lists it as counted for tokens.
 3. **CLIProxyAPI**: `~/.cli-proxy-api` is checked automatically. A different `auth-dir` can be added under **Add folder…** or by the user's agent, and shows up under Other logins with a remove button. Each folder is checked on every poll and can also hold another CLI's login.
    - Reads regular `claude-*.json` and `codex-*.json` files up to 64 KiB. Each object must have the matching `type`, a header-safe `access_token`, an `email`, an ISO 8601 `expired` and Claude's `organization_uuid` or Codex's `account_id`. Optional fields are Boolean `disabled`, string `last_refresh` and Claude's string `organization_name`. A disabled login is skipped. Unknown fields are ignored.
    - Unreadable files, including unrecognized formats, are counted in the Provider's Settings footer. A previously read file gets one retry, and if it still fails, its Account keeps the last reading and becomes Stale until the file can be read or disappears. If the folder can't be listed, its known files are kept as unreadable.
@@ -516,7 +520,7 @@ A Provider has one or more Accounts, and its own Limit Windows are their Pool. W
 
 The browser fallback's numbers (§4) aren't filed under the CLI's login, since that browser may be signed in as someone else: the default login then counts as having no readable email.
 
-Cursor and Gemini have only the default login: Cursor keeps one per app, and the Antigravity CLI always uses `~/.gemini/antigravity-cli`.
+Cursor and Gemini have only the default login: Cursor keeps one per app, and Gemini's limits come from the Antigravity CLI's own report for its default login. An added Antigravity state folder counts only for tokens.
 
 ### Identity and names
 - An Account's identity is its email and organization, lowercased, and pins, alert state and `limit_reading` store only a SHA-256 hash of them. (Log paths in `file_cursor` can still name one: claude-swap names its `cswap run` profiles after the account.) An Account with no readable email uses a hash of its folder's path. The same identity found twice is one Account; the default login wins, then a folder, then CLIProxyAPI, then claude-swap. A fresh CLIProxyAPI reading can fill in for a stale reading of the same Account from the default login or a CLI folder.

@@ -91,7 +91,7 @@ public final class LogWatcher: @unchecked Sendable {
             else { continue }
             if f & kFSEventStreamEventFlagItemIsDir != 0 {
                 state.needsFullScan = true
-            } else if path.hasSuffix(".jsonl") {
+            } else if [".jsonl", ".db", ".db-wal"].contains(where: path.hasSuffix) {
                 state.pending.insert(path)
             }
         }

@@ -262,7 +262,7 @@ struct StatsCard: View {
             } else if summary != nil {
                 VStack(spacing: 6) {
                     Text("Nothing to count yet").font(.system(size: 17, weight: .semibold))
-                    Text("Run a session in Claude Code, Codex, Grok or OpenCode Go to see it here.")
+                    Text("Run a session in Claude Code, Codex, Grok, Antigravity or OpenCode Go to see it here.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.ink2)
                 }
