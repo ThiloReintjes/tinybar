@@ -37,8 +37,7 @@ public struct ClaudeCredentials: Sendable {
 
     /// The Keychain item of a login in another config folder. Claude Code names it with a hash of
     /// the `CLAUDE_CONFIG_DIR` it ran with; this isn't documented, so a change would hide the folder.
-    static func keychainService(folder: URL?) -> String {
-        guard let folder else { return keychainService }
+    static func keychainService(folder: URL) -> String {
         return "\(keychainService)-\(sha256Hex(folder.path.precomposedStringWithCanonicalMapping).prefix(8))"
     }
 
