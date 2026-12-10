@@ -162,8 +162,8 @@ private func tempRoot() throws -> (URL, URL) {
 @Test func anExpiredCredentialsFileDoesNotHideAFresherKeychainLogin() {
     let stale = ClaudeCredentials(accessToken: "file", expiresAt: Date(timeIntervalSince1970: 1_000))
     let fresh = ClaudeCredentials(accessToken: "keychain", expiresAt: Date(timeIntervalSince1970: 2_000))
-    #expect(ClaudeCredentials.freshest([stale, fresh])?.accessToken == "keychain")
-    #expect(ClaudeCredentials.freshest([fresh, stale])?.accessToken == "keychain")
+    #expect(ClaudeCredentials.freshest([stale, fresh], \.self)?.accessToken == "keychain")
+    #expect(ClaudeCredentials.freshest([fresh, stale], \.self)?.accessToken == "keychain")
 }
 
 // MARK: Cookies

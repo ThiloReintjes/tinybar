@@ -41,18 +41,20 @@ public struct ClaudeCredentials: Sendable {
         return "\(keychainService)-\(sha256Hex(folder.path.precomposedStringWithCanonicalMapping).prefix(8))"
     }
 
-    /// The Keychain items a login may be in. Claude Code run with `CLAUDE_CONFIG_DIR` set names the
-    /// default login's item after that folder too, never the plain one.
-    static func keychainServices(folder: URL?, env: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        if let folder { return [keychainService(folder: folder)] }
-        guard env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces).isEmpty == false else { return [keychainService] }
-        return Paths.claudeConfigDirs(env: env).map { keychainService(folder: $0) }
+    /// The Keychain items a login may be in, each with the config folder it belongs to. Claude Code
+    /// run with `CLAUDE_CONFIG_DIR` set names the default login's item after that folder too, never
+    /// the plain one.
+    static func keychainItems(folder: URL?, env: [String: String] = ProcessInfo.processInfo.environment) -> [(service: String, folder: URL)] {
+        if let folder { return [(keychainService(folder: folder), folder)] }
+        let dirs = Paths.claudeConfigDirs(env: env)
+        guard env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces).isEmpty == false else { return [(keychainService, dirs[0])] }
+        return dirs.map { (keychainService(folder: $0), $0) }
     }
 
     /// With `folder`, a login in that config folder; without, the default login.
     public static func hasStoredLogin(folder: URL? = nil) -> Bool {
         if credentialFiles(folder: folder).contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return true }
-        return keychainServices(folder: folder).contains { service in
+        return keychainItems(folder: folder).contains { service, _ in
             // Attribute-only lookup: never touches the secret, never prompts.
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
@@ -66,18 +68,32 @@ public struct ClaudeCredentials: Sendable {
     }
 
     public static func load(folder: URL? = nil) throws -> ClaudeCredentials {
-        let file = credentialFiles(folder: folder).lazy.compactMap { try? parse(Data(contentsOf: $0)) }.first
-        if let file, !file.isExpired { return file }
+        guard let found = try find(folder: folder, env: ProcessInfo.processInfo.environment, keychain: readKeychain) else {
+            throw ProviderError.notConfigured
+        }
+        return found.login
+    }
+
+    /// The login `load` takes and the config folder it came from, so `identity` reads the same folder.
+    static func find(
+        folder: URL?, env: [String: String], keychain: (String) throws -> Data?) throws -> (login: ClaudeCredentials, folder: URL)?
+    {
+        let dirs = folder.map { [$0] } ?? Paths.claudeConfigDirs(env: env)
+        let file = dirs.lazy.compactMap { dir in
+            (try? parse(Data(contentsOf: dir.appendingPathComponent(".credentials.json")))).map { (login: $0, folder: dir) }
+        }.first
+        if let file, !file.login.isExpired { return file }
         // Claude Code on macOS keeps its login in the Keychain, so a `.credentials.json` beside it can
         // hold only MCP logins, or an expired copy from an older install.
-        let keychain = try keychainServices(folder: folder).compactMap { try readKeychain(service: $0).flatMap { try? parse($0) } }
-        guard let login = freshest([file].compactMap(\.self) + keychain) else { throw ProviderError.notConfigured }
-        return login
+        let items = try keychainItems(folder: folder, env: env).compactMap { item in
+            try keychain(item.service).flatMap { try? parse($0) }.map { (login: $0, folder: item.folder) }
+        }
+        return freshest([file].compactMap(\.self) + items, \.login)
     }
 
     /// The login that stays valid longest; one with no expiry counts as never expiring.
-    static func freshest(_ logins: [ClaudeCredentials]) -> ClaudeCredentials? {
-        logins.max { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
+    static func freshest<T>(_ items: [T], _ login: (T) -> ClaudeCredentials) -> T? {
+        items.max { (login($0).expiresAt ?? .distantFuture) < (login($1).expiresAt ?? .distantFuture) }
     }
 
     static func credentialFiles(folder: URL? = nil) -> [URL] {
@@ -87,10 +103,17 @@ public struct ClaudeCredentials: Sendable {
     /// Who is signed in, from the `oauthAccount` Claude Code keeps beside its settings. nil when it
     /// can't be told.
     public static func identity(folder: URL? = nil, env: [String: String] = ProcessInfo.processInfo.environment) -> LoginIdentity? {
-        // The folder `load` would take the token from, so limits are filed under whose they are.
+        identity(folder: folder, env: env, keychain: readKeychain)
+    }
+
+    static func identity(folder: URL?, env: [String: String], keychain: (String) throws -> Data?) -> LoginIdentity? {
         let dirs = folder.map { [$0] } ?? Paths.claudeConfigDirs(env: env)
-        let configHome = dirs.first { FileManager.default.isReadableFile(atPath: $0.appendingPathComponent(".credentials.json").path) } ?? dirs[0]
-        let base = folder ?? (env["CLAUDE_CONFIG_DIR"]?.isEmpty == false ? configHome : Paths.home)
+        let custom = env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces).isEmpty == false
+        // The folder `load` would take the token from, so limits are filed under whose they are.
+        // Without CLAUDE_CONFIG_DIR the one Keychain item names no folder, so only the files decide.
+        let configHome = dirs.count == 1 ? dirs[0]
+            : (try? find(folder: folder, env: env, keychain: custom ? keychain : { _ in nil }))?.folder ?? dirs[0]
+        let base = folder ?? (custom ? configHome : Paths.home)
         // An older config file wins while it holds anything, as it does in Claude Code.
         let legacy = configHome.appendingPathComponent(".config.json")
         let size = (try? legacy.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
@@ -125,7 +148,7 @@ public struct ClaudeCredentials: Sendable {
             rateLimitTier: oauth["rateLimitTier"] as? String)
     }
 
-    private static func readKeychain(service: String) throws -> Data? {
+    private static func readKeychain(_ service: String) throws -> Data? {
         // If macOS ever shows an access prompt, don't hang the refresh on it.
         guard let trimmed = ChildProcess.output(of: "/usr/bin/security", ["find-generic-password", "-s", service, "-w"], timeout: 5)
         else { return nil }
