@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TinybarCore
 
-@Test(arguments: [".bun/bin", ".volta/bin", "bin"])
+@Test(arguments: [".bun/bin", ".volta/bin", "bin", ".nix-profile/bin"])
 func locateCLIFindsAdditionalInstallFolders(folder: String) throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: home) }
@@ -18,9 +18,10 @@ func locateCLIFindsAdditionalInstallFolders(folder: String) throws {
     let home = URL(fileURLWithPath: "/test-home", isDirectory: true)
     let local = home.appendingPathComponent(".local/bin").path
     let system = ["/opt/homebrew/bin", "/usr/local/bin"]
-    let additional = ["/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin"]
-    #expect(Paths.cliDirectories(home: home) == [local] + system + additional)
-    #expect(Paths.cliDirectories(home: home, systemFirst: true) == system + [local] + additional)
+    let additional = ["/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin", "/test-home/.nix-profile/bin"]
+    let nix = ["/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin"]
+    #expect(Paths.cliDirectories(home: home) == [local] + system + additional + nix)
+    #expect(Paths.cliDirectories(home: home, systemFirst: true) == system + [local] + additional + nix)
 }
 
 @Test func cliPATHIncludesVoltaBeforeSystemFallbacksAndKeepsInheritedPATH() {
@@ -30,7 +31,8 @@ func locateCLIFindsAdditionalInstallFolders(folder: String) throws {
     let directories = path.components(separatedBy: ":")
     #expect(directories == [
         "/opt/homebrew/bin", "/usr/local/bin", "/test-home/.local/bin",
-        "/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin",
+        "/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin", "/test-home/.nix-profile/bin",
+        "/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin",
         "/usr/bin", "/bin", "/test/custom", "/other/bin",
     ])
     #expect(Paths.cliPATH(inherited: nil, home: home).hasSuffix(":/usr/bin:/bin"))
