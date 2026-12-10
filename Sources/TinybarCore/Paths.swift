@@ -27,7 +27,7 @@ public enum Paths {
         let local = [home.appendingPathComponent(".local/bin").path]
         let system = ["/opt/homebrew/bin", "/usr/local/bin"]
         let preferred = systemFirst ? system + local : local + system
-        let additional = [".bun/bin", ".volta/bin", "bin", ".nix-profile/bin"].map { home.appendingPathComponent($0).path }
+        let additional = [".bun/bin", ".volta/bin", "bin", ".nix-profile/bin", ".local/state/nix/profile/bin"].map { home.appendingPathComponent($0).path }
         // Where Nix (home-manager, nix-darwin) links installed CLIs.
         let nix = ["/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin"]
         return preferred + additional + nix
