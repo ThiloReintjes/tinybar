@@ -297,6 +297,9 @@ enum CredentialDatabase {
         }
         defer { sqlite3_close_v2(handle) }
         sqlite3_busy_timeout(handle, 500)
+        // macOS's SQLite defaults to 2000 pages, and another app's pages can be 32 KB (agy's are), so
+        // its cache could reach 64 MB. Bounded in bytes, as for Tinybar's own store.
+        sqlite3_exec(handle, "PRAGMA cache_size = -2000", nil, nil, nil)
         return body(handle)
     }
 

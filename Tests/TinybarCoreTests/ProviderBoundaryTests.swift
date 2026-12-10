@@ -103,6 +103,8 @@ private final class RedirectFixture: URLProtocol, @unchecked Sendable {
         temporary = directory
         #expect(directory != root)
         #expect((try? FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int) == 0o700)
+        // In bytes, not pages, whatever the other app's page size.
+        #expect(SQLiteDB.rows(handle, "PRAGMA cache_size")?.first?.first?.int == -2000)
         return nil // Failed reads must clean up too.
     }
     #expect(temporary != nil)
