@@ -88,7 +88,7 @@ def generations(path):
             tokens = (first(usage, 2, 0), first(usage, 3, 0), first(usage, 5, 0))
             if not any(tokens):
                 continue
-            key = first(usage, 7, f"{Path(path).stem}:{index}".encode()).decode()
+            key = first(usage, 7, b"").decode() or f"{Path(path).stem}:{index}"
             yield (key, model.rsplit("/", 1)[-1], datetime.fromtimestamp(first(message(completed), 1)), *tokens)
     finally:
         con.close()

@@ -187,6 +187,23 @@ private let completed: Int64 = 1_796_298_626
     #expect(try await f.rows().map(\.tokens.total).reduce(0, +) == 330 + 44)
 }
 
+@Test func geminiSkipsAnImpossibleCountAndKeysAnEmptyResponseIdByItsPlace() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    // A negative proto3 int64 is a ten-byte varint above Int64.max.
+    let corrupt = Usage(input: UInt64.max, output: 10, response: "bad")
+    let first = Usage(input: 100, output: 10, response: "")
+    let second = Usage(input: 200, output: 20, response: "")
+    for (index, usage) in [corrupt, first, second].enumerated() {
+        try c.generation(index, steps: [index + 1], usage: usage)
+        try c.step(index + 1, created: completed - 5, completed: completed, usage: usage)
+    }
+
+    #expect(try await f.ingest().recordsAdded == 2)
+    #expect(try await f.rows().map(\.tokens.total).reduce(0, +) == 110 + 220)
+}
+
 @Test func geminiIngestAllOnlyChecksConversationsFromTheWatcher() async throws {
     let f = try GeminiFixture()
     defer { f.remove() }
@@ -198,10 +215,10 @@ private let completed: Int64 = 1_796_298_626
     let wal = c.url.path + "-wal"
     #expect(FileManager.default.fileExists(atPath: wal))
 
-    #expect(try await f.store.ingestAll(only: [], grokRoot: grok, geminiRoots: [f.root]).filesScanned == 0)
-    #expect(try await f.store.ingestAll(only: [f.root.appendingPathComponent("c1.db-shm").path], grokRoot: grok, geminiRoots: [f.root]).filesScanned == 0)
-    #expect(try await f.store.ingestAll(only: [wal], grokRoot: grok, geminiRoots: [f.root]).recordsAdded == 1)
-    #expect(try await f.store.ingestAll(only: [wal, c.url.path], grokRoot: grok, geminiRoots: [f.root]).filesScanned == 0)
+    #expect(try await f.store.ingestAll(only: [], grokRoot: grok, geminiRoots: [f.root], openCodeDatabase: nil).filesScanned == 0)
+    #expect(try await f.store.ingestAll(only: [f.root.appendingPathComponent("c1.db-shm").path], grokRoot: grok, geminiRoots: [f.root], openCodeDatabase: nil).filesScanned == 0)
+    #expect(try await f.store.ingestAll(only: [wal], grokRoot: grok, geminiRoots: [f.root], openCodeDatabase: nil).recordsAdded == 1)
+    #expect(try await f.store.ingestAll(only: [wal, c.url.path], grokRoot: grok, geminiRoots: [f.root], openCodeDatabase: nil).filesScanned == 0)
 }
 
 @Test func geminiMigrationPreservesVersionTenHistory() async throws {
@@ -266,7 +283,7 @@ private func stateFolder(in dir: URL, _ name: String, marker: String? = "convers
     try copy.generation(2, steps: [3], usage: later)
     try copy.step(3, created: completed - 1, completed: completed, usage: later)
     let grok = f.dir.appendingPathComponent("grok")
-    #expect(try await f.store.ingestAll(only: [copy.url.path + "-wal"], grokRoot: grok, geminiRoots: both).recordsAdded == 1)
+    #expect(try await f.store.ingestAll(only: [copy.url.path + "-wal"], grokRoot: grok, geminiRoots: both, openCodeDatabase: nil).recordsAdded == 1)
 }
 
 @Test func onlyAnAgyStateFolderIsAddedForItsLogs() throws {

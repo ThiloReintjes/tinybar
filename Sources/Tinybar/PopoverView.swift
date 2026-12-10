@@ -1557,7 +1557,7 @@ private struct OtherLoginsSection: View {
     private func addedFolderDetail(_ url: URL, isProxy: Bool) -> String {
         if isProxy { return "Added folder" }
         if let kind = AddedLoginFolders.logKinds(in: url).first { return "\(kind.cli) logs, counted for tokens" }
-        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url)
+        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url) || LogFolderKind.all.contains(where: { $0.isDefault(url) })
             ? "A default login, read already" : "No login Tinybar can read here"
     }
 

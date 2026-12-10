@@ -50,11 +50,13 @@ public enum GeminiHistory {
                 // over once a later one has: a conversation runs one generation at a time.
                 guard case let .int(index) = row[0], let (model, usage, completed) = generation(index, in: handle) else { continue }
                 reading.next = index + 1
-                let tokens = TokenCounts(input: Int64(usage.varint(2) ?? 0), output: Int64(usage.varint(3) ?? 0),
-                                         cacheRead: Int64(usage.varint(5) ?? 0))
-                guard !tokens.isZero, tokens.total < 1 << 40 else { continue }
+                // A corrupt or negative count would trap on conversion, so each is bounded first.
+                let counts = [2, 3, 5].map { usage.varint($0) ?? 0 }
+                guard counts.allSatisfy({ $0 < 1 << 40 }) else { continue }
+                let tokens = TokenCounts(input: Int64(counts[0]), output: Int64(counts[1]), cacheRead: Int64(counts[2]))
+                guard !tokens.isZero else { continue }
                 reading.rows.append(Row(
-                    key: usage.string(7) ?? "\(fallbackKey):\(index)",
+                    key: usage.string(7).flatMap { $0.isEmpty ? nil : $0 } ?? "\(fallbackKey):\(index)",
                     record: UsageRecord(timestamp: completed, model: model, cwd: cwd, tokens: tokens)))
             }
             return reading
@@ -77,8 +79,8 @@ public enum GeminiHistory {
             guard sqlite3_blob_read(blob, &bytes, Int32(count), Int32(offset)) == SQLITE_OK else { return nil }
             return bytes
         }
-        guard let top, let step = top.bytes(2).flatMap({ Proto.varint($0) }),
-              let metadata = SQLiteDB.blob(handle, "SELECT metadata FROM steps WHERE idx = ?", [.int(Int64(step))]).flatMap(Proto.init),
+        guard let top, let step = top.bytes(2).flatMap({ Proto.varint($0) }).flatMap({ Int64(exactly: $0) }),
+              let metadata = SQLiteDB.blob(handle, "SELECT metadata FROM steps WHERE idx = ?", [.int(step)]).flatMap(Proto.init),
               let completed = metadata.message(7), let seconds = completed.varint(1),
               let usage = metadata.message(9),
               let model = top.message(1)?.string(19), !model.isEmpty
