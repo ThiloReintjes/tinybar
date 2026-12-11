@@ -24,13 +24,21 @@ public enum Paths {
 
     /// Common CLI install folders. Codex and child process PATHs put system installs first.
     static func cliDirectories(home: URL = Paths.home, systemFirst: Bool = false) -> [String] {
+        installDirectories(home: home, systemFirst: systemFirst) + nixDirectories(home: home)
+    }
+
+    private static func installDirectories(home: URL, systemFirst: Bool) -> [String] {
         let local = [home.appendingPathComponent(".local/bin").path]
         let system = ["/opt/homebrew/bin", "/usr/local/bin"]
         let preferred = systemFirst ? system + local : local + system
-        let additional = [".bun/bin", ".volta/bin", "bin", ".nix-profile/bin", ".local/state/nix/profile/bin"].map { home.appendingPathComponent($0).path }
-        // Where Nix (home-manager, nix-darwin) links installed CLIs.
-        let nix = ["/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin"]
-        return preferred + additional + nix
+        let additional = [".bun/bin", ".volta/bin", "bin"].map { home.appendingPathComponent($0).path }
+        return preferred + additional
+    }
+
+    /// Where Nix (home-manager, nix-darwin) links installed CLIs.
+    private static func nixDirectories(home: URL) -> [String] {
+        [".nix-profile/bin", ".local/state/nix/profile/bin"].map { home.appendingPathComponent($0).path }
+            + ["/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin"]
     }
 
     /// Find a CLI by its install location, since GUI apps get a minimal PATH.
@@ -39,11 +47,12 @@ public enum Paths {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// Give launched CLIs access to interpreters such as Volta's node shim.
+    /// Give launched CLIs access to interpreters such as Volta's node shim. Nix's folders come last:
+    /// a Nix profile can hold GNU coreutils, which would shadow the BSD tools a CLI's script expects.
     static func cliPATH(inherited: String?, home: URL = Paths.home) -> String {
-        var directories = cliDirectories(home: home, systemFirst: true) + ["/usr/bin", "/bin"]
+        var directories = installDirectories(home: home, systemFirst: true) + ["/usr/bin", "/bin"]
         if let inherited, !inherited.isEmpty { directories.append(inherited) }
-        return directories.joined(separator: ":")
+        return (directories + nixDirectories(home: home)).joined(separator: ":")
     }
 
     /// OpenCode's data directory: `XDG_DATA_HOME` if absolute, as OpenCode reads it, else `~/.local/share`.

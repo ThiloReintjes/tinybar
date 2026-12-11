@@ -27,15 +27,19 @@ func locateCLIFindsAdditionalInstallFolders(folder: String) throws {
 @Test func cliPATHIncludesVoltaBeforeSystemFallbacksAndKeepsInheritedPATH() {
     let home = URL(fileURLWithPath: "/test-home", isDirectory: true)
     let inherited = "/test/custom:/other/bin"
+    let nix = [
+        "/test-home/.nix-profile/bin", "/test-home/.local/state/nix/profile/bin",
+        "/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin",
+    ]
     let path = Paths.cliPATH(inherited: inherited, home: home)
     let directories = path.components(separatedBy: ":")
     #expect(directories == [
         "/opt/homebrew/bin", "/usr/local/bin", "/test-home/.local/bin",
-        "/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin", "/test-home/.nix-profile/bin", "/test-home/.local/state/nix/profile/bin",
-        "/etc/profiles/per-user/\(NSUserName())/bin", "/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin",
+        "/test-home/.bun/bin", "/test-home/.volta/bin", "/test-home/bin",
         "/usr/bin", "/bin", "/test/custom", "/other/bin",
-    ])
-    #expect(Paths.cliPATH(inherited: nil, home: home).hasSuffix(":/usr/bin:/bin"))
+    ] + nix)
+    // Nix's coreutils never shadow the system's for a launched CLI.
+    #expect(Paths.cliPATH(inherited: nil, home: home).hasSuffix(":/usr/bin:/bin:" + nix.joined(separator: ":")))
 }
 
 private func makeExecutable(_ name: String, in folder: String, home: URL) throws -> String {
