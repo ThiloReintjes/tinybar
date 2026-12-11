@@ -42,23 +42,45 @@ private func account(
     #expect(ClaudeCredentials.identity(fromConfig: Data(#"{"numStartups":3}"#.utf8)) == nil)
 }
 
+private func claudeLogin(_ token: String, expires: Date) -> Data {
+    Data(#"{"claudeAiOauth":{"accessToken":"\#(token)","expiresAt":\#(Int(expires.timeIntervalSince1970 * 1000))}}"#.utf8)
+}
+
 @Test func claudeIdentityComesFromTheFolderTheTokenDoes() throws {
     let home = try tempHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let a = try folder("a", in: home), b = try folder("b", in: home)
+    let env = ["CLAUDE_CONFIG_DIR": "\(a.path),\(b.path)"]
     func config(_ email: String) -> Data { Data(#"{"oauthAccount":{"emailAddress":"\#(email)"}}"#.utf8) }
     try config("a@example.com").write(to: a.appendingPathComponent(".claude.json"))
     try config("b@example.com").write(to: b.appendingPathComponent(".claude.json"))
-    try Data("{}".utf8).write(to: b.appendingPathComponent(".credentials.json"))
-    let identity = ClaudeCredentials.identity(env: ["CLAUDE_CONFIG_DIR": "\(a.path),\(b.path)"])
-    #expect(identity?.email == "b@example.com")
+    try claudeLogin("b", expires: .distantFuture).write(to: b.appendingPathComponent(".credentials.json"))
+    #expect(ClaudeCredentials.identity(folder: nil, env: env, keychain: { _ in nil })?.email == "b@example.com")
 
     // A token that can't be read doesn't count, as `load` wouldn't take it.
     let unreadable = a.appendingPathComponent(".credentials.json")
-    try Data("{}".utf8).write(to: unreadable)
+    try claudeLogin("a", expires: .distantFuture).write(to: unreadable)
     try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path) }
-    #expect(ClaudeCredentials.identity(env: ["CLAUDE_CONFIG_DIR": "\(a.path),\(b.path)"])?.email == "b@example.com")
+    #expect(ClaudeCredentials.identity(folder: nil, env: env, keychain: { _ in nil })?.email == "b@example.com")
+}
+
+@Test func claudeIdentityFollowsTheKeychainLoginThatWins() throws {
+    let home = try tempHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let a = try folder("a", in: home), b = try folder("b", in: home)
+    let env = ["CLAUDE_CONFIG_DIR": "\(a.path),\(b.path)"]
+    func config(_ email: String) -> Data { Data(#"{"oauthAccount":{"emailAddress":"\#(email)"}}"#.utf8) }
+    try config("a@example.com").write(to: a.appendingPathComponent(".claude.json"))
+    try config("b@example.com").write(to: b.appendingPathComponent(".claude.json"))
+    let items = [
+        ClaudeCredentials.keychainService(folder: a): claudeLogin("a", expires: Date(timeIntervalSince1970: 1_000)),
+        ClaudeCredentials.keychainService(folder: b): claudeLogin("b", expires: Date(timeIntervalSince1970: 2_000)),
+    ]
+    let found = try ClaudeCredentials.find(folder: nil, env: env, keychain: { items[$0] })
+    #expect(found?.login.accessToken == "b")
+    #expect(found?.folder == b)
+    #expect(ClaudeCredentials.identity(folder: nil, env: env, keychain: { items[$0] })?.email == "b@example.com")
 }
 
 @Test func codexIdentityComesFromTheIdToken() throws {
@@ -78,6 +100,13 @@ private func account(
 @Test func aFolderLoginsKeychainItemIsNamedFromItsPath() {
     #expect(ClaudeCredentials.keychainService(folder: URL(fileURLWithPath: "/Users/me/.claude_side"))
         == "Claude Code-credentials-d5f19101")
+}
+
+@Test func theDefaultLoginsKeychainItemFollowsClaudeConfigDir() {
+    #expect(ClaudeCredentials.keychainItems(folder: nil, env: [:]).map(\.service) == ["Claude Code-credentials"])
+    let side = ClaudeCredentials.keychainItems(folder: nil, env: ["CLAUDE_CONFIG_DIR": "/Users/me/.claude_side"])
+    #expect(side.map(\.service) == ["Claude Code-credentials-d5f19101"])
+    #expect(side.map(\.folder.path) == ["/Users/me/.claude_side"])
 }
 
 // MARK: Merging
