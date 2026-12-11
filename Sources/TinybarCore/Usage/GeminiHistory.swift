@@ -48,7 +48,8 @@ public enum GeminiHistory {
             for row in indexes {
                 // One still streaming is read again next time. One that never finished is passed
                 // over once a later one has: a conversation runs one generation at a time.
-                guard case let .int(index) = row[0], let (model, usage, completed) = generation(index, in: handle) else { continue }
+                guard case let .int(index) = row[0], index < .max,
+                      let (model, usage, completed) = generation(index, in: handle) else { continue }
                 reading.next = index + 1
                 // A corrupt or negative count would trap on conversion, so each is bounded first.
                 let counts = [2, 3, 5].map { usage.varint($0) ?? 0 }
@@ -82,11 +83,14 @@ public enum GeminiHistory {
         guard let top, let step = top.bytes(2).flatMap({ Proto.varint($0) }).flatMap({ Int64(exactly: $0) }),
               let metadata = SQLiteDB.blob(handle, "SELECT metadata FROM steps WHERE idx = ?", [.int(step)]).flatMap(Proto.init),
               let completed = metadata.message(7), let seconds = completed.varint(1),
+              // Before the year 10000, so a corrupt time can't file the tokens under no real day.
+              seconds < 253_402_300_800,
               let usage = metadata.message(9),
               let model = top.message(1)?.string(19), !model.isEmpty
         else { return nil }
-        let nanos = Double(completed.varint(2) ?? 0) / 1e9
-        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: Double(seconds) + nanos))
+        // Whole seconds: only the day is kept, and adding the nanoseconds as a Double could round
+        // a reply at 23:59:59.999999999 into the next day.
+        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: TimeInterval(seconds)))
     }
 }
 
@@ -116,7 +120,8 @@ struct Proto {
             // A key and a length are at most 10 bytes each.
             guard let header = read(offset, min(20, range.upperBound - offset)) else { return nil }
             var i = 0
-            guard let key = Self.varint(header, at: &i) else { return nil }
+            // Field numbers run from 1 to 2^29 - 1. Zeros, as in a misread media field, aren't a message.
+            guard let key = Self.varint(header, at: &i), (1..<1 << 29).contains(key >> 3) else { return nil }
             let number = Int(key >> 3)
             switch key & 7 {
             case 0:
@@ -177,6 +182,8 @@ struct Proto {
             guard i < bytes.count else { return nil }
             let byte = bytes[i]
             i += 1
+            // The tenth byte holds the 64th bit alone; more would be dropped, not decoded.
+            if shift == 63, byte > 1 { return nil }
             value |= UInt64(byte & 0x7F) << UInt64(shift)
             if byte < 0x80 { return value }
         }

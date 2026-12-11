@@ -17,7 +17,9 @@ private enum PB {
     static func int(_ number: Int, _ value: UInt64) -> [UInt8] { varint(UInt64(number << 3)) + varint(value) }
     static func bytes(_ number: Int, _ value: [UInt8]) -> [UInt8] { varint(UInt64(number << 3 | 2)) + varint(UInt64(value.count)) + value }
     static func string(_ number: Int, _ value: String) -> [UInt8] { bytes(number, Array(value.utf8)) }
-    static func time(_ number: Int, _ seconds: Int64) -> [UInt8] { bytes(number, int(1, UInt64(seconds)) + int(2, 250_000_000)) }
+    static func time(_ number: Int, _ seconds: Int64, nanos: UInt64 = 250_000_000) -> [UInt8] {
+        bytes(number, int(1, UInt64(seconds)) + int(2, nanos))
+    }
 }
 
 private struct Usage {
@@ -63,9 +65,11 @@ private struct Conversation {
     }
 
     /// The reply step gets its completion time and the request's usage in one write.
-    func step(_ index: Int, created: Int64, completed: Int64?, usage: Usage) throws {
+    func step(_ index: Int, created: Int64, completed: Int64?, nanos: UInt64 = 250_000_000, usage: Usage) throws {
         var metadata = PB.time(1, created) + PB.int(3, 2)
-        if let completed { metadata += PB.time(6, completed - 1) + PB.time(7, completed) + PB.time(8, completed) + PB.bytes(9, usage.encoded) }
+        if let completed {
+            metadata += PB.time(6, completed - 1) + PB.time(7, completed, nanos: nanos) + PB.time(8, completed) + PB.bytes(9, usage.encoded)
+        }
         try db.run("DELETE FROM steps WHERE idx = ?", [.int(Int64(index))])
         try insert("steps (idx, metadata)", "\(index)", metadata)
     }
@@ -259,9 +263,8 @@ private func stateFolder(in dir: URL, _ name: String, marker: String? = "convers
     defer { f.remove() }
     let state = try stateFolder(in: f.dir, "app state")
     let elsewhere = try stateFolder(in: f.dir, "not agy", marker: nil)
-    let roots = GeminiHistory.conversationsRoots(added: [state, elsewhere, state])
-    #expect(roots.first == LogFolderKind.antigravity.defaultFolder().appendingPathComponent("conversations").resolvingSymlinksInPath())
-    #expect(Array(roots.dropFirst()) == [state.appendingPathComponent("conversations").resolvingSymlinksInPath()])
+    let roots = agyKind(defaultFolder: f.dir).logRoots(added: [state, elsewhere, state])
+    #expect(roots == [f.root, state.appendingPathComponent("conversations")].map { $0.resolvingSymlinksInPath() })
 
     let shared = Usage(input: 100, output: 10, response: "shared")
     let own = Usage(input: 200, output: 20, response: "own")
@@ -284,6 +287,69 @@ private func stateFolder(in dir: URL, _ name: String, marker: String? = "convers
     try copy.step(3, created: completed - 1, completed: completed, usage: later)
     let grok = f.dir.appendingPathComponent("grok")
     #expect(try await f.store.ingestAll(only: [copy.url.path + "-wal"], grokRoot: grok, geminiRoots: both, openCodeDatabase: nil).recordsAdded == 1)
+}
+
+/// Antigravity's table with its default folder somewhere a test controls.
+private func agyKind(defaultFolder: URL) -> LogFolderKind {
+    let agy = LogFolderKind.antigravity
+    return LogFolderKind(provider: agy.provider, cli: agy.cli, variable: agy.variable, files: agy.files, logs: agy.logs,
+                         defaultFolder: { defaultFolder })
+}
+
+@Test func aMissingDefaultAgyFolderIsNotALogRoot() throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    // Its watcher would fall back to the nearest existing parent, often the home folder.
+    let missing = f.dir.appendingPathComponent("no agy yet")
+    #expect(agyKind(defaultFolder: missing).logRoots(added: []).isEmpty)
+    try FileManager.default.createDirectory(at: missing.appendingPathComponent("conversations"), withIntermediateDirectories: true)
+    #expect(agyKind(defaultFolder: missing).logRoots(added: []) == [missing.appendingPathComponent("conversations").resolvingSymlinksInPath()])
+}
+
+@Test func geminiSkipsAGenerationAtTheLastIndexWithoutTrapping() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    let usage = Usage(input: 100, output: 10, response: "r1")
+    try c.generation(Int(Int64.max), steps: [1], usage: usage)
+    try c.step(1, created: completed - 5, completed: completed, usage: usage)
+    #expect(try await f.ingest().recordsAdded == 0)
+}
+
+@Test func geminiPassesOverAnImpossibleCompletionTime() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    let corrupt = Usage(input: 100, output: 10, response: "r1")
+    try c.generation(0, steps: [1], usage: corrupt)
+    try c.step(1, created: completed - 5, completed: 1 << 62, usage: corrupt)
+    #expect(try await f.ingest().recordsAdded == 0)
+    #expect(try await f.rows().isEmpty)
+}
+
+@Test func geminiCountsAReplyInTheLastNanosecondOfADayOnThatDay() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    let usage = Usage(input: 100, output: 10, response: "r1")
+    let lastSecond = Int64(Calendar.current.startOfDay(for: Date(timeIntervalSince1970: Double(completed))).timeIntervalSince1970) - 1
+    try c.generation(0, steps: [1], usage: usage)
+    try c.step(1, created: lastSecond - 5, completed: lastSecond, nanos: 999_999_999, usage: usage)
+    #expect(try await f.ingest().recordsAdded == 1)
+    #expect(try await f.rows().map(\.day) == [DayKey.string(for: Date(timeIntervalSince1970: Double(lastSecond)))])
+}
+
+@Test func aMessageWithAnInvalidFieldNumberIsRejected() {
+    #expect(Proto(PB.int(1, 5))?.varint(1) == 5)
+    // Zero-filled bytes read as field 0 over and over, as a media field misread after a flipped bit would.
+    #expect(Proto([UInt8](repeating: 0, count: 4096)) == nil)
+    #expect(Proto(PB.varint(1 << 32) + PB.varint(5)) == nil)
+}
+
+@Test func aVarintPastSixtyFourBitsIsRejected() {
+    #expect(Proto.varint([UInt8](repeating: 0xFF, count: 9) + [0x01]) == .max)
+    #expect(Proto.varint([UInt8](repeating: 0x80, count: 9) + [0x02]) == nil)
+    #expect(Proto.varint([UInt8](repeating: 0x80, count: 10) + [0x00]) == nil)
 }
 
 @Test func onlyAnAgyStateFolderIsAddedForItsLogs() throws {
