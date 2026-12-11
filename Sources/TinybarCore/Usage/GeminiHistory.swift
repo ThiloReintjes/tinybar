@@ -120,7 +120,8 @@ struct Proto {
             // A key and a length are at most 10 bytes each.
             guard let header = read(offset, min(20, range.upperBound - offset)) else { return nil }
             var i = 0
-            guard let key = Self.varint(header, at: &i) else { return nil }
+            // Field numbers run from 1 to 2^29 - 1. Zeros, as in a misread media field, aren't a message.
+            guard let key = Self.varint(header, at: &i), (1..<1 << 29).contains(key >> 3) else { return nil }
             let number = Int(key >> 3)
             switch key & 7 {
             case 0:

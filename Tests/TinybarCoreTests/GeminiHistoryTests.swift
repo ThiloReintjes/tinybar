@@ -339,6 +339,13 @@ private func agyKind(defaultFolder: URL) -> LogFolderKind {
     #expect(try await f.rows().map(\.day) == [DayKey.string(for: Date(timeIntervalSince1970: Double(lastSecond)))])
 }
 
+@Test func aMessageWithAnInvalidFieldNumberIsRejected() {
+    #expect(Proto(PB.int(1, 5))?.varint(1) == 5)
+    // Zero-filled bytes read as field 0 over and over, as a media field misread after a flipped bit would.
+    #expect(Proto([UInt8](repeating: 0, count: 4096)) == nil)
+    #expect(Proto(PB.varint(1 << 32) + PB.varint(5)) == nil)
+}
+
 @Test func aVarintPastSixtyFourBitsIsRejected() {
     #expect(Proto.varint([UInt8](repeating: 0xFF, count: 9) + [0x01]) == .max)
     #expect(Proto.varint([UInt8](repeating: 0x80, count: 9) + [0x02]) == nil)
