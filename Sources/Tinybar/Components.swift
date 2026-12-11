@@ -373,24 +373,24 @@ extension ProviderID {
         switch self {
         case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
         case .codex: .primary
-        // Gemini's blue is Grok's on a chart, so the spark's yellow, which nothing else shows.
-        case .gemini: Gemini.yellow
+        // Gemini's blue is Grok's on a chart, so the spark's green, which nothing else shows.
+        case .gemini: Gemini.green
         case .cursor: .gray
         // Its mark is monochrome like Codex's and Cursor's, which charts couldn't tell apart.
         case .opencode: Color(red: 0.13, green: 0.65, blue: 0.62)
         // GitHub's Copilot purple, as its mark is monochrome too.
         case .copilot: Color(red: 0.51, green: 0.31, blue: 0.87)
-        // Its mark is monochrome too, and this blue is taken by nothing that shows on a chart.
-        case .grok: Color(red: 0.20, green: 0.55, blue: 0.95)
+        // Its mark is monochrome too, so grok.com's accent blue.
+        case .grok: Color(red: 0.06, green: 0.52, blue: 1.0)  // #1084FE
         }
     }
 
-    /// The Gemini spark's colours, clockwise from its top point.
+    /// The Gemini spark's colours, clockwise from its top point, as gemini.google draws it.
     enum Gemini {
-        static let red = Color(red: 0.97, green: 0.38, blue: 0.35)     // #F7615A
-        static let blue = Color(red: 0.24, green: 0.62, blue: 1.0)     // #3E9DFF
-        static let green = Color(red: 0.07, green: 0.76, blue: 0.49)   // #11C27C
-        static let yellow = Color(red: 0.96, green: 0.77, blue: 0.12)  // #F5C51F
+        static let red = Color(red: 0.99, green: 0.25, blue: 0.24)     // #FC413D
+        static let blue = Color(red: 0.19, green: 0.53, blue: 1.0)     // #3186FF
+        static let green = Color(red: 0.0, green: 0.73, blue: 0.36)    // #00B95C
+        static let yellow = Color(red: 0.98, green: 0.74, blue: 0.02)  // #FBBC04
         static let clockwise = [red, blue, green, yellow, red]
     }
 
