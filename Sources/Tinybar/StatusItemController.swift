@@ -142,13 +142,8 @@ enum RingIcon {
     static func tint(_ id: ProviderID) -> Tint? {
         switch id {
         case .claude: .solid(NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1))
-        case .gemini: .sweep([
-            NSColor(srgbRed: 0.97, green: 0.38, blue: 0.35, alpha: 1),
-            NSColor(srgbRed: 0.24, green: 0.62, blue: 1.0, alpha: 1),
-            NSColor(srgbRed: 0.07, green: 0.76, blue: 0.49, alpha: 1),
-            NSColor(srgbRed: 0.96, green: 0.77, blue: 0.12, alpha: 1),
-            NSColor(srgbRed: 0.97, green: 0.38, blue: 0.35, alpha: 1),
-        ])
+        // The same spark as the popover's ring.
+        case .gemini: .sweep(ProviderID.Gemini.clockwise.map { NSColor($0) })
         // Codex (OpenAI's mark), Cursor, OpenCode, Copilot and Grok are monochrome, like the menu bar itself.
         case .codex, .cursor, .opencode, .copilot, .grok: nil
         }

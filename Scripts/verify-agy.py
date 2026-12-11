@@ -117,7 +117,8 @@ def count(folders):
 
 
 def tinybar(store):
-    con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+    # A path with # or ? in it would end the URI's path early.
+    con = sqlite3.connect(f"{Path(store).resolve().as_uri()}?mode=ro", uri=True)
     try:
         # Summed over Projects. agy reports no cache writes, so a row with any shows them as a difference.
         return {(d, m): [i, o, r] + ([w] if w else []) for d, m, i, o, r, w in con.execute(

@@ -84,11 +84,13 @@ public enum GeminiHistory {
               let metadata = SQLiteDB.blob(handle, "SELECT metadata FROM steps WHERE idx = ?", [.int(step)]).flatMap(Proto.init),
               let completed = metadata.message(7), let seconds = completed.varint(1),
               // Before the year 10000, so a corrupt time can't file the tokens under no real day.
-              seconds < 253_402_300_800, case let nanos = completed.varint(2) ?? 0, nanos < 1_000_000_000,
+              seconds < 253_402_300_800,
               let usage = metadata.message(9),
               let model = top.message(1)?.string(19), !model.isEmpty
         else { return nil }
-        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1e9))
+        // Whole seconds: only the day is kept, and adding the nanoseconds as a Double could round
+        // a reply at 23:59:59.999999999 into the next day.
+        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: TimeInterval(seconds)))
     }
 }
 
