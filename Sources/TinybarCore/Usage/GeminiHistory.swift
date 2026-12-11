@@ -83,11 +83,12 @@ public enum GeminiHistory {
         guard let top, let step = top.bytes(2).flatMap({ Proto.varint($0) }).flatMap({ Int64(exactly: $0) }),
               let metadata = SQLiteDB.blob(handle, "SELECT metadata FROM steps WHERE idx = ?", [.int(step)]).flatMap(Proto.init),
               let completed = metadata.message(7), let seconds = completed.varint(1),
+              // Before the year 10000, so a corrupt time can't file the tokens under no real day.
+              seconds < 253_402_300_800, case let nanos = completed.varint(2) ?? 0, nanos < 1_000_000_000,
               let usage = metadata.message(9),
               let model = top.message(1)?.string(19), !model.isEmpty
         else { return nil }
-        let nanos = Double(completed.varint(2) ?? 0) / 1e9
-        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: Double(seconds) + nanos))
+        return (ModelName.normalize(model), usage, Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1e9))
     }
 }
 

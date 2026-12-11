@@ -312,6 +312,17 @@ private func agyKind(defaultFolder: URL) -> LogFolderKind {
     #expect(try await f.ingest().recordsAdded == 0)
 }
 
+@Test func geminiPassesOverAnImpossibleCompletionTime() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    let corrupt = Usage(input: 100, output: 10, response: "r1")
+    try c.generation(0, steps: [1], usage: corrupt)
+    try c.step(1, created: completed - 5, completed: 1 << 62, usage: corrupt)
+    #expect(try await f.ingest().recordsAdded == 0)
+    #expect(try await f.rows().isEmpty)
+}
+
 @Test func aVarintPastSixtyFourBitsIsRejected() {
     #expect(Proto.varint([UInt8](repeating: 0xFF, count: 9) + [0x01]) == .max)
     #expect(Proto.varint([UInt8](repeating: 0x80, count: 9) + [0x02]) == nil)
