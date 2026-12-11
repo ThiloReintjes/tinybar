@@ -48,7 +48,8 @@ public enum GeminiHistory {
             for row in indexes {
                 // One still streaming is read again next time. One that never finished is passed
                 // over once a later one has: a conversation runs one generation at a time.
-                guard case let .int(index) = row[0], let (model, usage, completed) = generation(index, in: handle) else { continue }
+                guard case let .int(index) = row[0], index < .max,
+                      let (model, usage, completed) = generation(index, in: handle) else { continue }
                 reading.next = index + 1
                 // A corrupt or negative count would trap on conversion, so each is bounded first.
                 let counts = [2, 3, 5].map { usage.varint($0) ?? 0 }
@@ -177,6 +178,8 @@ struct Proto {
             guard i < bytes.count else { return nil }
             let byte = bytes[i]
             i += 1
+            // The tenth byte holds the 64th bit alone; more would be dropped, not decoded.
+            if shift == 63, byte > 1 { return nil }
             value |= UInt64(byte & 0x7F) << UInt64(shift)
             if byte < 0x80 { return value }
         }

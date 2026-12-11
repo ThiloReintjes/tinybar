@@ -259,9 +259,8 @@ private func stateFolder(in dir: URL, _ name: String, marker: String? = "convers
     defer { f.remove() }
     let state = try stateFolder(in: f.dir, "app state")
     let elsewhere = try stateFolder(in: f.dir, "not agy", marker: nil)
-    let roots = GeminiHistory.conversationsRoots(added: [state, elsewhere, state])
-    #expect(roots.first == LogFolderKind.antigravity.defaultFolder().appendingPathComponent("conversations").resolvingSymlinksInPath())
-    #expect(Array(roots.dropFirst()) == [state.appendingPathComponent("conversations").resolvingSymlinksInPath()])
+    let roots = agyKind(defaultFolder: f.dir).logRoots(added: [state, elsewhere, state])
+    #expect(roots == [f.root, state.appendingPathComponent("conversations")].map { $0.resolvingSymlinksInPath() })
 
     let shared = Usage(input: 100, output: 10, response: "shared")
     let own = Usage(input: 200, output: 20, response: "own")
@@ -284,6 +283,39 @@ private func stateFolder(in dir: URL, _ name: String, marker: String? = "convers
     try copy.step(3, created: completed - 1, completed: completed, usage: later)
     let grok = f.dir.appendingPathComponent("grok")
     #expect(try await f.store.ingestAll(only: [copy.url.path + "-wal"], grokRoot: grok, geminiRoots: both, openCodeDatabase: nil).recordsAdded == 1)
+}
+
+/// Antigravity's table with its default folder somewhere a test controls.
+private func agyKind(defaultFolder: URL) -> LogFolderKind {
+    let agy = LogFolderKind.antigravity
+    return LogFolderKind(provider: agy.provider, cli: agy.cli, variable: agy.variable, files: agy.files, logs: agy.logs,
+                         defaultFolder: { defaultFolder })
+}
+
+@Test func aMissingDefaultAgyFolderIsNotALogRoot() throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    // Its watcher would fall back to the nearest existing parent, often the home folder.
+    let missing = f.dir.appendingPathComponent("no agy yet")
+    #expect(agyKind(defaultFolder: missing).logRoots(added: []).isEmpty)
+    try FileManager.default.createDirectory(at: missing.appendingPathComponent("conversations"), withIntermediateDirectories: true)
+    #expect(agyKind(defaultFolder: missing).logRoots(added: []) == [missing.appendingPathComponent("conversations").resolvingSymlinksInPath()])
+}
+
+@Test func geminiSkipsAGenerationAtTheLastIndexWithoutTrapping() async throws {
+    let f = try GeminiFixture()
+    defer { f.remove() }
+    let c = try f.conversation("c1")
+    let usage = Usage(input: 100, output: 10, response: "r1")
+    try c.generation(Int(Int64.max), steps: [1], usage: usage)
+    try c.step(1, created: completed - 5, completed: completed, usage: usage)
+    #expect(try await f.ingest().recordsAdded == 0)
+}
+
+@Test func aVarintPastSixtyFourBitsIsRejected() {
+    #expect(Proto.varint([UInt8](repeating: 0xFF, count: 9) + [0x01]) == .max)
+    #expect(Proto.varint([UInt8](repeating: 0x80, count: 9) + [0x02]) == nil)
+    #expect(Proto.varint([UInt8](repeating: 0x80, count: 10) + [0x00]) == nil)
 }
 
 @Test func onlyAnAgyStateFolderIsAddedForItsLogs() throws {

@@ -119,10 +119,10 @@ def count(folders):
 def tinybar(store):
     con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
     try:
-        # Summed over Projects. agy reports no cache writes, so any would be a difference too.
-        return {(d, m): [i, o, r] for d, m, i, o, r in con.execute(
-            "SELECT day, model, sum(input), sum(output), sum(cache_read) FROM daily_usage WHERE provider = 'gemini' "
-            "GROUP BY day, model HAVING sum(cache_write) = 0")}
+        # Summed over Projects. agy reports no cache writes, so a row with any shows them as a difference.
+        return {(d, m): [i, o, r] + ([w] if w else []) for d, m, i, o, r, w in con.execute(
+            "SELECT day, model, sum(input), sum(output), sum(cache_read), sum(cache_write) FROM daily_usage "
+            "WHERE provider = 'gemini' GROUP BY day, model")}
     finally:
         con.close()
 

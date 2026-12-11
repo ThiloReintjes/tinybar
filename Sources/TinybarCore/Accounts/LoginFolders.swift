@@ -123,10 +123,13 @@ public struct LogFolderKind: Sendable {
     public static let all = [antigravity]
 
     func holdsLogs(_ url: URL) -> Bool {
+        hasLogsFolder(url) && files.contains { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }
+    }
+
+    private func hasLogsFolder(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.appendingPathComponent(logs).path, isDirectory: &isDirectory)
             && isDirectory.boolValue
-            && files.contains { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }
     }
 
     public func isDefault(_ url: URL) -> Bool {
@@ -134,8 +137,10 @@ public struct LogFolderKind: Sendable {
     }
 
     /// The default folder's logs, then those of each added folder holding them, each place once.
+    /// The default counts once its logs folder exists: a missing one would have the log watcher
+    /// watch its nearest existing parent, often the home folder. The refresh adds it when it appears.
     func logRoots(added: [URL]) -> [URL] {
-        Paths.unique(([defaultFolder()] + added.filter(holdsLogs))
+        Paths.unique(([defaultFolder()].filter(hasLogsFolder) + added.filter(holdsLogs))
             .map { $0.appendingPathComponent(logs, isDirectory: true).resolvingSymlinksInPath() })
     }
 }
