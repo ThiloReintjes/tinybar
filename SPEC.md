@@ -158,7 +158,8 @@ view, so switching never resizes anything. Only the page in view is built, and t
    - Usage for all Providers (Today, 7d, 30d): total tokens, Theoretical Cost, a daily chart stacked
      by Provider, and top models and Projects, each bar split by Provider.
    - Colours come from each logo: Claude orange, Codex monochrome (black or white), Gemini its
-     four-colour spark, Cursor grey, and OpenCode teal, Copilot purple and Grok blue, as their marks are monochrome too.
+     four-colour spark (its green where a chart needs one colour, as its blue would match Grok's),
+     Cursor grey, and OpenCode teal, Copilot purple and Grok blue (grok.com's accent), as their marks are monochrome too.
 2. **Provider page**:
    - Large rings with the tightest % left, name and plan.
    - A banner per Incident: status light, title, severity and affected components, when it was
@@ -319,7 +320,7 @@ tabs aren't part of the card. Each card opens with the Tinybar mark, name and (b
 overview) its page on the left and its date span on the right, and never shows project names. A
 new page slides in from the side its tab sits on (a cross-fade with Reduce Motion).
 
-- **Tokens** in full digits, coloured by each Provider's share (Claude orange, Codex ink, OpenCode teal, Grok blue and Gemini yellow), with
+- **Tokens** in full digits, coloured by each Provider's share (Claude orange, Codex ink, OpenCode teal, Grok blue and Gemini green), with
   Theoretical Cost, the share legend and a bar chart. 7 and 30 days have a bar per day; All time
   picks the bar so the chart stays readable: a day up to 92 days, a week (Monday to Sunday) up to
   78 weeks, then a month. A caption says which.
