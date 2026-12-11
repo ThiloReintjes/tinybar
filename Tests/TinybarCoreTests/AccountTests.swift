@@ -107,6 +107,10 @@ private func claudeLogin(_ token: String, expires: Date) -> Data {
     let side = ClaudeCredentials.keychainItems(folder: nil, env: ["CLAUDE_CONFIG_DIR": "/Users/me/.claude_side"])
     #expect(side.map(\.service) == ["Claude Code-credentials-d5f19101"])
     #expect(side.map(\.folder.path) == ["/Users/me/.claude_side"])
+    // Claude Code hashes the variable as written, so a trailing slash names another item.
+    let slash = ClaudeCredentials.keychainItems(folder: nil, env: ["CLAUDE_CONFIG_DIR": "/Users/me/.claude_side/"])
+    #expect(slash.map(\.service) == ["Claude Code-credentials-e22439b1"])
+    #expect(slash.map(\.folder.path) == ["/Users/me/.claude_side"])
 }
 
 // MARK: Merging
