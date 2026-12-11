@@ -40,7 +40,7 @@ public struct DailyStat: Sendable, Hashable {
 public actor UsageStore {
     let db: SQLiteDB
     let projects = ProjectResolver()
-    private static let schemaVersion: Int64 = 10
+    private static let schemaVersion: Int64 = 11
 
     public init(path: URL = Paths.appSupport.appendingPathComponent("usage.sqlite")) throws {
         let db = try SQLiteDB(path: path.path)
@@ -55,8 +55,12 @@ public actor UsageStore {
     private static func migrate(_ db: SQLiteDB) throws {
         let version = try db.run("PRAGMA user_version").first?.first?.int ?? 0
         guard version < schemaVersion else { return }
+        if version == 10 {
+            try db.exec(geminiHistorySchema + "PRAGMA user_version = \(schemaVersion);")
+            return
+        }
         if version == 9 {
-            try db.exec(grokHistorySchema + "PRAGMA user_version = \(schemaVersion);")
+            try db.exec(grokHistorySchema + geminiHistorySchema + "PRAGMA user_version = \(schemaVersion);")
             return
         }
         if version == 7 || version == 8 {
@@ -67,6 +71,7 @@ public actor UsageStore {
             \(limitReadingSchema)
             \(openCodeMessageSchema)
             \(grokHistorySchema)
+            \(geminiHistorySchema)
             INSERT INTO limit_reading (provider, account, window, resets_at, duration, plan, used_bp, read_at, plan_changed)
             SELECT provider, '', window, resets_at, duration, plan, used_bp, read_at, plan_changed FROM limit_reading_old;
             DROP TABLE limit_reading_old;
@@ -74,7 +79,7 @@ public actor UsageStore {
             """)
             return
         }
-        try db.exec(limitReadingSchema + openCodeMessageSchema + grokHistorySchema)
+        try db.exec(limitReadingSchema + openCodeMessageSchema + grokHistorySchema + geminiHistorySchema)
         if version == 6 {
             try db.exec("PRAGMA user_version = \(schemaVersion);")
             return
@@ -242,7 +247,7 @@ public actor UsageStore {
 
     public static var claudeRoots: [URL] { Paths.claudeLogRoots() }
 
-    public static var logRoots: [URL] { codexRoots + claudeRoots + [GrokHistory.sessionsRoot()] }
+    public static var logRoots: [URL] { codexRoots + claudeRoots + [GrokHistory.sessionsRoot()] + GeminiHistory.conversationsRoots() }
 
     public enum LogSource: String, Sendable, CaseIterable {
         case codex, claude
@@ -262,14 +267,19 @@ public actor UsageStore {
         only: Set<String>? = nil,
         progress: (@Sendable (IngestProgress) -> Void)? = nil) throws -> IngestResult
     {
-        try ingestAll(only: only, grokRoot: GrokHistory.sessionsRoot(), progress: progress)
+        try ingestAll(only: only, grokRoot: GrokHistory.sessionsRoot(), geminiRoots: GeminiHistory.conversationsRoots(), progress: progress)
     }
 
     @discardableResult
     func ingestAll(
-        only: Set<String>?, grokRoot: URL, progress: (@Sendable (IngestProgress) -> Void)? = nil
+        only: Set<String>?, grokRoot: URL, geminiRoots: [URL] = GeminiHistory.conversationsRoots(),
+        openCodeDatabase: URL? = OpenCodeData().database,
+        progress: (@Sendable (IngestProgress) -> Void)? = nil
     ) throws -> IngestResult {
         var total = try ingestGrok(root: grokRoot, only: only, progress: progress)
+        let gemini = try ingestGemini(roots: geminiRoots, only: only, progress: progress)
+        total.filesScanned += gemini.filesScanned
+        total.recordsAdded += gemini.recordsAdded
         for source in LogSource.allCases {
             let r = try ingest(source, roots: source.roots, only: only, progress: progress)
             total.filesScanned += r.filesScanned
@@ -277,7 +287,7 @@ public actor UsageStore {
             total.recordsAdded += r.recordsAdded
         }
         // A store from before OpenCode reads its history once in the child process first.
-        if try hasCompletedOpenCodeImport() { total.recordsAdded += try ingestOpenCode() }
+        if try hasCompletedOpenCodeImport() { total.recordsAdded += try ingestOpenCode(database: openCodeDatabase) }
         try pruneClaudeMessagesDaily()
         return total
     }

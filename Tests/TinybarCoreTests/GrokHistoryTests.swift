@@ -182,7 +182,7 @@ private struct GrokFixture {
     VALUES ('2026-09-10', 'codex', 'existing', '', 42);
     """)
     let migrated = try UsageStore(path: f.database)
-    #expect(try db.run("PRAGMA user_version").first?.first?.int == 10)
+    #expect(try db.run("PRAGMA user_version").first?.first?.int == 11)
     #expect(try db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'grok_*' ORDER BY name").compactMap { $0[0].text }
             == ["grok_child", "grok_cursor", "grok_key", "grok_record"])
     #expect(try await migrated.daily(since: "0000", provider: .codex).first?.tokens.input == 42)

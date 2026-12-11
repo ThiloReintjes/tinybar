@@ -19,9 +19,9 @@ struct CountingNotes: View {
                 what each has left, and each account's own limits are on its page.
                 """)
             note("Tokens", """
-                Counted from Claude Code, Codex and Grok session logs and OpenCode's database on this Mac, \
-                and kept as daily totals, so they stay when old logs are deleted. OpenCode counts use \
-                of its Go subscription. Gemini, Cursor and Copilot show limits only.
+                Counted from Claude Code, Codex and Grok session logs, Antigravity CLI conversations and \
+                OpenCode's database on this Mac, and kept as daily totals, so they stay when old logs are \
+                deleted. OpenCode counts use of its Go subscription. Cursor and Copilot show limits only.
                 """)
             note("At API prices", """
                 What those tokens would cost on each provider's pay-as-you-go API, at today's prices \

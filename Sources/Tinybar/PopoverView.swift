@@ -1556,7 +1556,8 @@ private struct OtherLoginsSection: View {
 
     private func addedFolderDetail(_ url: URL, isProxy: Bool) -> String {
         if isProxy { return "Added folder" }
-        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url)
+        if let kind = AddedLoginFolders.logKinds(in: url).first { return "\(kind.cli) logs, counted for tokens" }
+        return Paths.isDefaultConfigDir(url) || CLIProxyAPI.isDefaultFolder(url) || LogFolderKind.all.contains(where: { $0.isDefault(url) })
             ? "A default login, read already" : "No login Tinybar can read here"
     }
 
@@ -1618,7 +1619,7 @@ private enum LoginFolderPicker {
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         panel.prompt = "Add"
-        panel.message = "Choose a folder holding a Claude Code, Codex, Grok, Copilot CLI, OpenCode or CLIProxyAPI login."
+        panel.message = "Choose a folder holding a Claude Code, Codex, Grok, Copilot CLI, OpenCode or CLIProxyAPI login, or the Antigravity CLI's conversations."
         let check = FolderCheck()
         self.check = check
         panel.delegate = check
@@ -1635,9 +1636,10 @@ private enum LoginFolderPicker {
             // A CLI's default folder can still hold another CLI's login.
             let native = AddedLoginFolders.nativeProviders(in: url)
             if native.contains(where: { !Paths.isDefaultConfigDir(url, of: $0) }) { return }
+            if !AddedLoginFolders.logKinds(in: url).isEmpty { return }
             let isDefaultProxyFolder = CLIProxyAPI.isDefaultFolder(url)
             if !isDefaultProxyFolder && !CLIProxyAPI.providers(in: url).isEmpty { return }
-            if isDefaultProxyFolder || Paths.isDefaultConfigDir(url) {
+            if isDefaultProxyFolder || Paths.isDefaultConfigDir(url) || LogFolderKind.all.contains(where: { $0.isDefault(url) }) {
                 throw refusal("Tinybar already reads this folder automatically.")
             }
             throw refusal("There's no login Tinybar can read in this folder. Choose the folder a CLI keeps its login in, like a CODEX_HOME.")

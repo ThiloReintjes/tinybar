@@ -99,6 +99,47 @@ public struct LoginFolderKind: Sendable {
     }
 }
 
+/// A CLI whose logs can live in a folder other than its default one, with no login there for
+/// Tinybar to read (SPEC §15): its limits come from the default login alone. An added folder is
+/// checked against this table beside `LoginFolderKind`'s, by the picker and the agent prompt.
+public struct LogFolderKind: Sendable {
+    public let provider: ProviderID
+    /// As the prompt names it.
+    public let cli: String
+    /// What points the CLI at the folder, as the prompt names it.
+    let variable: String
+    /// Files the CLI keeps beside its logs, to tell its folders apart.
+    let files: [String]
+    /// The folder inside that holds the logs.
+    let logs: String
+    let defaultFolder: @Sendable () -> URL
+
+    public static let antigravity = LogFolderKind(
+        provider: .gemini, cli: "Antigravity CLI",
+        variable: "--gemini-dir with --app-data-dir (the folder is <gemini-dir>/<app-data-dir>)",
+        files: ["conversation_summaries.db", "installation_id"], logs: "conversations",
+        defaultFolder: { AntigravityCLI.stateDir })
+
+    public static let all = [antigravity]
+
+    func holdsLogs(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.appendingPathComponent(logs).path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+            && files.contains { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }
+    }
+
+    public func isDefault(_ url: URL) -> Bool {
+        url.resolvingSymlinksInPath().path == defaultFolder().resolvingSymlinksInPath().path
+    }
+
+    /// The default folder's logs, then those of each added folder holding them, each place once.
+    func logRoots(added: [URL]) -> [URL] {
+        Paths.unique(([defaultFolder()] + added.filter(holdsLogs))
+            .map { $0.appendingPathComponent(logs, isDirectory: true).resolvingSymlinksInPath() })
+    }
+}
+
 /// A folder other than a CLI's default one, holding a login.
 public struct LoginFolder: Sendable, Hashable, Identifiable {
     public var provider: ProviderID
@@ -201,17 +242,25 @@ public enum AddedLoginFolders {
         LoginFolderKind.all.filter { $0.holdsFiles(url) && (hasLogin?($0.provider, url) ?? $0.hasLogin(url)) }.map(\.provider)
     }
 
+    /// The CLIs whose logs a folder holds, other than in their default folder, which is read anyway.
+    public static func logKinds(in url: URL) -> [LogFolderKind] {
+        LogFolderKind.all.filter { $0.holdsLogs(url) && !$0.isDefault(url) }
+    }
+
     /// What the user pastes into their agent to find logins Tinybar can't, and add them. `domain`
     /// is where Tinybar keeps its settings.
     public static func agentPrompt(domain: String) -> String {
         let kinds = LoginFolderKind.all
         let homes = kinds.compactMap { $0.homePrefix.map { "~/\($0)*" } }.joined(separator: ", ")
-        let lines = kinds.map { "- \($0.cli): \($0.variable), holding \($0.files.joined(separator: " or "))" }.joined(separator: "\n")
+        let lines = kinds.map { "- \($0.cli): \($0.variable), holding \($0.files.joined(separator: " or "))" }
+            + LogFolderKind.all.map {
+                "- \($0.cli), for its logs: \($0.variable), holding \($0.logs)/ and \($0.files.joined(separator: " or "))"
+            }
         return """
-        Find every login folder on this Mac for the CLIs below that Tinybar doesn't read yet, and \
-        add it. Tinybar already reads each CLI's default folder and \(homes), plus ~/.cli-proxy-api.
+        Find every login or log folder on this Mac for the CLIs below that Tinybar doesn't read yet, \
+        and add it. Tinybar already reads each CLI's default folder and \(homes), plus ~/.cli-proxy-api.
 
-        \(lines)
+        \(lines.joined(separator: "\n"))
         - CLIProxyAPI: the `auth-dir` in its config (Homebrew: `$(brew --prefix)/etc/cliproxyapi.conf`; \
         otherwise the `config.yaml` it was started with, or `-config <path>`), holding `claude-*.json` or `codex-*.json`.
 

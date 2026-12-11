@@ -57,6 +57,18 @@ final class SQLiteDB {
         return collect(stmt)
     }
 
+    /// The first column of the first row as bytes, for a handle this wrapper doesn't own.
+    static func blob(_ handle: OpaquePointer, _ sql: String, _ params: [Value] = []) -> [UInt8]? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bind(params, to: stmt)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let count = Int(sqlite3_column_bytes(stmt, 0))
+        guard count > 0, let bytes = sqlite3_column_blob(stmt, 0) else { return nil }
+        return Array(UnsafeRawBufferPointer(start: bytes, count: count))
+    }
+
     static func hasTable(_ name: String, in handle: OpaquePointer) -> Bool {
         rows(handle, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [.text(name)])?.isEmpty == false
     }
