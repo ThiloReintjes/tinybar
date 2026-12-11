@@ -38,7 +38,13 @@ public struct ClaudeCredentials: Sendable {
     /// The Keychain item of a login in another config folder. Claude Code names it with a hash of
     /// the `CLAUDE_CONFIG_DIR` it ran with; this isn't documented, so a change would hide the folder.
     static func keychainService(folder: URL) -> String {
-        return "\(keychainService)-\(sha256Hex(folder.path.precomposedStringWithCanonicalMapping).prefix(8))"
+        keychainService(spelling: folder.path)
+    }
+
+    /// Claude Code hashes `CLAUDE_CONFIG_DIR` as written, only NFC-normalized: `~/x/` and `~/x` name
+    /// different items.
+    static func keychainService(spelling: String) -> String {
+        "\(keychainService)-\(sha256Hex(spelling.precomposedStringWithCanonicalMapping).prefix(8))"
     }
 
     /// The Keychain items a login may be in, each with the config folder it belongs to. Claude Code
@@ -46,24 +52,17 @@ public struct ClaudeCredentials: Sendable {
     /// the plain one.
     static func keychainItems(folder: URL?, env: [String: String] = ProcessInfo.processInfo.environment) -> [(service: String, folder: URL)] {
         if let folder { return [(keychainService(folder: folder), folder)] }
-        let dirs = Paths.claudeConfigDirs(env: env)
-        guard env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces).isEmpty == false else { return [(keychainService, dirs[0])] }
-        return dirs.map { (keychainService(folder: $0), $0) }
+        guard let entries = Paths.claudeConfigDirEntries(env: env) else { return [(keychainService, Paths.claudeConfigDirs(env: env)[0])] }
+        return entries.map { (keychainService(spelling: $0.spelling), $0.folder) }
     }
 
     /// With `folder`, a login in that config folder; without, the default login.
     public static func hasStoredLogin(folder: URL? = nil) -> Bool {
         if credentialFiles(folder: folder).contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return true }
+        // Attribute-only lookup: never touches the secret, never prompts. Bounded, as for the read,
+        // so a stalled `security` can't hold up startup.
         return keychainItems(folder: folder).contains { service, _ in
-            // Attribute-only lookup: never touches the secret, never prompts.
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-            p.arguments = ["find-generic-password", "-s", service]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            do { try p.run() } catch { return false }
-            p.waitUntilExit()
-            return p.terminationStatus == 0
+            ChildProcess.output(of: "/usr/bin/security", ["find-generic-password", "-s", service], timeout: 5) != nil
         }
     }
 

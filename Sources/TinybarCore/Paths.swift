@@ -89,17 +89,23 @@ public enum Paths {
     /// Claude Code config dirs: `CLAUDE_CONFIG_DIR` (comma-separated) or `~/.claude` and
     /// `~/.config/claude`, whichever exist.
     public static func claudeConfigDirs(env: [String: String] = ProcessInfo.processInfo.environment) -> [URL] {
-        if let custom = env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces), !custom.isEmpty {
-            return custom.split(separator: ",").map {
-                URL(fileURLWithPath: ($0.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath, isDirectory: true)
-            }
-        }
+        if let entries = claudeConfigDirEntries(env: env) { return entries.map(\.folder) }
         let candidates = [
             home.appendingPathComponent(".claude", isDirectory: true),
             home.appendingPathComponent(".config/claude", isDirectory: true),
         ]
         let existing = candidates.filter { FileManager.default.fileExists(atPath: $0.path) }
         return existing.isEmpty ? [candidates[0]] : existing
+    }
+
+    /// `CLAUDE_CONFIG_DIR`'s folders as written, each with the folder it names; nil when it isn't
+    /// set. Claude Code names its Keychain item after the spelling, trailing slash and all.
+    static func claudeConfigDirEntries(env: [String: String]) -> [(spelling: String, folder: URL)]? {
+        guard let custom = env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces), !custom.isEmpty else { return nil }
+        return custom.split(separator: ",").map {
+            let spelling = $0.trimmingCharacters(in: .whitespaces)
+            return (spelling, URL(fileURLWithPath: (spelling as NSString).expandingTildeInPath, isDirectory: true))
+        }
     }
 
     /// Another login's config folders, other than the default ones (SPEC §15): those directly in the
