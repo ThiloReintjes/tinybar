@@ -105,13 +105,6 @@ extension ProviderSnapshot {
     var ringWindows: [LimitWindow] {
         Array(generalWindows.sorted { ($0.durationSeconds ?? .max) > ($1.durationSeconds ?? .max) }.prefix(2))
     }
-
-    /// The account-wide window closest to running out; ties go to the one that resets first.
-    var bindingWindow: LimitWindow? {
-        generalWindows.min {
-            ($0.remainingPercent, $0.resetsAt ?? .distantFuture) < ($1.remainingPercent, $1.resetsAt ?? .distantFuture)
-        }
-    }
 }
 
 // MARK: Numbers

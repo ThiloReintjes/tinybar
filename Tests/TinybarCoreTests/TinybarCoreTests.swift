@@ -260,6 +260,18 @@ private func autoPool(
     ])
     #expect(forecast?.provider == .codex)
     #expect(forecast?.window.id == "session")
+    // A used-up window with no known Reset never comes back: within its Pool it's the last to
+    // reset, and any Pool with a known Reset comes back before it.
+    let claude = autoPool(.claude, weekly: 0, session: 100, now: now)
+    var undated = claude.snapshot
+    undated.windows.append(LimitWindow(id: "monthly", title: "Monthly", usedPercent: 100, resetsAt: nil, durationSeconds: nil))
+    #expect(undated.lastUsedUpWindow?.id == "monthly")
+    let never = AutoLimit.pick([
+        AutoLimit.Pool(provider: .claude, snapshot: undated, isStale: false),
+        autoPool(.codex, weekly: 100, weekResetDays: 1, now: now),
+    ])
+    #expect(never?.provider == .codex)
+    #expect(never?.window.id == "weekly")
 }
 
 @Test func autoStillShowsTheLeastLeftAmongUsableProviders() {
@@ -335,6 +347,46 @@ private func autoPool(
     #expect(snapshot.firstRunOut()?.window.id == "opus")
     #expect(snapshot.firstRunOut(includeModelSpecific: false)?.window.id == "session")
     #expect(snapshot.firstRunOut(includeModelSpecific: false)?.at == now.addingTimeInterval(3600))
+}
+
+@Test func headlineLeadsWithAUsedUpWindowBeforeAForecast() {
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    // Codex in the bug report: the 5-hour window used up, the weekly one forecast to run out.
+    let weekly = LimitWindow(
+        id: "weekly", title: "Weekly", usedPercent: 60,
+        resetsAt: now.addingTimeInterval(4 * 86400), durationSeconds: 7 * 86400)  // runs out in 2d
+    let usedUp = fiveHour(used: 100, elapsedHours: 4, asOf: now)
+    let blocked = ProviderSnapshot(provider: .codex, plan: nil, windows: [weekly, usedUp], fetchedAt: now)
+    #expect(blocked.firstRunOut()?.window.id == "weekly")
+    #expect(blocked.headline()?.window.id == "session")
+    #expect(blocked.headline()?.runOut == nil)
+
+    // Both used up: the one that resets last, when it's usable again.
+    var weeklyUsedUp = weekly
+    weeklyUsedUp.usedPercent = 100
+    let both = ProviderSnapshot(provider: .codex, plan: nil, windows: [usedUp, weeklyUsedUp], fetchedAt: now)
+    #expect(both.headline()?.window.id == "weekly")
+
+    // A used-up model-specific window doesn't block the Provider.
+    var opus = usedUp
+    opus.id = "opus"
+    opus.isModelSpecific = true
+    let session = fiveHour(used: 20, elapsedHours: 4, asOf: now)  // lasts until reset
+    let modelOnly = ProviderSnapshot(provider: .claude, plan: nil, windows: [weekly, session, opus], fetchedAt: now)
+    #expect(modelOnly.headline()?.window.id == "weekly")
+    #expect(modelOnly.headline()?.runOut == now.addingTimeInterval(2 * 86400))
+
+    // Without a forecast (a Stale Provider), the least left, even when another runs out first:
+    // 5 hours with 30% left lasts until its Reset, the week with 40% left runs out in 2d.
+    let lasting = fiveHour(used: 70, elapsedHours: 4.9, asOf: now)
+    let fresh = ProviderSnapshot(provider: .claude, plan: nil, windows: [weekly, lasting], fetchedAt: now)
+    #expect(fresh.headline()?.window.id == "weekly")
+    #expect(fresh.headline(forecast: false)?.window.id == "session")
+    #expect(fresh.headline(forecast: false)?.runOut == nil)
+    let healthy = ProviderSnapshot(
+        provider: .claude, plan: nil, windows: [fiveHour(used: 30, elapsedHours: 4, asOf: now)], fetchedAt: now)
+    #expect(healthy.headline()?.window.id == "session")
+    #expect(healthy.headline()?.runOut == nil)
 }
 
 @Test func parsesLogTimestampsWithoutAFormatter() throws {

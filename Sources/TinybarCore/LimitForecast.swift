@@ -117,10 +117,9 @@ public enum AutoLimit {
     /// A used-up Pool comes back when the last of its used-up windows resets; a window with no
     /// known Reset never does.
     private static func firstBack(_ pools: [Pool]) -> (provider: ProviderID, window: LimitWindow)? {
-        func reset(_ window: LimitWindow) -> Date { window.resetsAt ?? .distantFuture }
-        return pools.compactMap { pool in
-            pool.snapshot.usedUpWindows.max { reset($0) < reset($1) }.map { (provider: pool.provider, window: $0) }
-        }.min { reset($0.window) < reset($1.window) }
+        pools.compactMap { pool in
+            pool.snapshot.lastUsedUpWindow.map { (provider: pool.provider, window: $0) }
+        }.min { ($0.window.resetsAt ?? .distantFuture) < ($1.window.resetsAt ?? .distantFuture) }
     }
 }
 
@@ -131,5 +130,29 @@ extension ProviderSnapshot {
 
     var usedUpWindows: [LimitWindow] {
         windows.filter { !$0.isModelSpecific && $0.remainingPercent <= 0 }
+    }
+
+    /// Of the used-up windows, the one that resets last: the Provider is usable again only then.
+    /// A window with no known Reset counts as never resetting.
+    var lastUsedUpWindow: LimitWindow? {
+        usedUpWindows.max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
+    }
+
+    /// The account-wide window closest to running out; ties go to the one that resets first.
+    public var bindingWindow: LimitWindow? {
+        windows.filter { !$0.isModelSpecific }.min {
+            ($0.remainingPercent, $0.resetsAt ?? .distantFuture) < ($1.remainingPercent, $1.resetsAt ?? .distantFuture)
+        }
+    }
+
+    /// What an Overview row leads with, answering "can I use it now?" before "how long will it
+    /// last?": a used-up window first (the one usable again last), then the earliest Run-out
+    /// Time before a Reset, then the window with the least left. Model-specific windows are left
+    /// out. `forecast` is false for a Stale Provider, whose pace is out of date; `runOut` is set
+    /// only when the window was picked for its Run-out Time.
+    public func headline(forecast: Bool = true) -> (window: LimitWindow, runOut: Date?)? {
+        if let usedUp = lastUsedUpWindow { return (usedUp, nil) }
+        if forecast, let first = firstRunOut(includeModelSpecific: false) { return (first.window, first.at) }
+        return bindingWindow.map { ($0, nil) }
     }
 }
