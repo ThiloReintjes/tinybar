@@ -260,6 +260,18 @@ private func autoPool(
     ])
     #expect(forecast?.provider == .codex)
     #expect(forecast?.window.id == "session")
+    // A used-up window with no known Reset never comes back: within its Pool it's the last to
+    // reset, and any Pool with a known Reset comes back before it.
+    let claude = autoPool(.claude, weekly: 0, session: 100, now: now)
+    var undated = claude.snapshot
+    undated.windows.append(LimitWindow(id: "monthly", title: "Monthly", usedPercent: 100, resetsAt: nil, durationSeconds: nil))
+    #expect(undated.lastUsedUpWindow?.id == "monthly")
+    let never = AutoLimit.pick([
+        AutoLimit.Pool(provider: .claude, snapshot: undated, isStale: false),
+        autoPool(.codex, weekly: 100, weekResetDays: 1, now: now),
+    ])
+    #expect(never?.provider == .codex)
+    #expect(never?.window.id == "weekly")
 }
 
 @Test func autoStillShowsTheLeastLeftAmongUsableProviders() {
@@ -364,9 +376,13 @@ private func autoPool(
     #expect(modelOnly.headline()?.window.id == "weekly")
     #expect(modelOnly.headline()?.runOut == now.addingTimeInterval(2 * 86400))
 
-    // Without a forecast (a Stale Provider), or with none before a Reset: the least left.
-    #expect(modelOnly.headline(forecast: false)?.window.id == "weekly")
-    #expect(modelOnly.headline(forecast: false)?.runOut == nil)
+    // Without a forecast (a Stale Provider), the least left, even when another runs out first:
+    // 5 hours with 30% left lasts until its Reset, the week with 40% left runs out in 2d.
+    let lasting = fiveHour(used: 70, elapsedHours: 4.9, asOf: now)
+    let fresh = ProviderSnapshot(provider: .claude, plan: nil, windows: [weekly, lasting], fetchedAt: now)
+    #expect(fresh.headline()?.window.id == "weekly")
+    #expect(fresh.headline(forecast: false)?.window.id == "session")
+    #expect(fresh.headline(forecast: false)?.runOut == nil)
     let healthy = ProviderSnapshot(
         provider: .claude, plan: nil, windows: [fiveHour(used: 30, elapsedHours: 4, asOf: now)], fetchedAt: now)
     #expect(healthy.headline()?.window.id == "session")

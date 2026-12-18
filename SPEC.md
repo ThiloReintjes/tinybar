@@ -146,7 +146,7 @@ view, so switching never resizes anything. Only the page in view is built, and t
 1. **Overview**:
    - One row per Provider: concentric rings (outer: longest account-wide window, inner: the next),
      name, plan, one window's % left and a line about it. The row answers "can I use it now?"
-     before "how long will it last?": a used-up window comes first (with both used up, the one
+     before "how long will it last?": a used-up window comes first (with several used up, the one
      that resets last) with its reset countdown; else the earliest Run-out Time before a Reset, in
      orange; else the window with the least left and its reset countdown.
      Model-specific windows are left out. A Stale Provider shows "Login expired" (or the reason) in
