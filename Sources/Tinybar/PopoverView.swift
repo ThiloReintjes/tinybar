@@ -307,7 +307,6 @@ private struct OverviewRow: View {
         let snapshot = state?.snapshot
         let stale = state?.isStale ?? false
         let headline = snapshot?.headline(forecast: !stale)
-        let binding = headline?.window
 
         HStack(spacing: 12) {
             LimitRings(windows: snapshot?.ringWindows ?? [], provider: id, lineWidth: 4, gap: 1.5, dimmed: stale)
@@ -336,8 +335,8 @@ private struct OverviewRow: View {
             }
             // Takes what the figure beside it leaves, so the bar can't crowd that out.
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let binding {
-                PercentText(percent: binding.remainingPercent, size: 20)
+            if let headline {
+                PercentText(percent: headline.window.remainingPercent, size: 20)
                     .opacity(stale ? 0.5 : 1)
             } else if snapshot == nil, state?.error == nil {
                 ProgressView().controlSize(.small)

@@ -134,7 +134,7 @@ extension ProviderSnapshot {
 
     /// Of the used-up windows, the one that resets last: the Provider is usable again only then.
     /// A window with no known Reset counts as never resetting.
-    public var lastUsedUpWindow: LimitWindow? {
+    var lastUsedUpWindow: LimitWindow? {
         usedUpWindows.max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
     }
 
