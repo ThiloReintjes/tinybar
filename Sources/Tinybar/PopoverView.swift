@@ -306,7 +306,8 @@ private struct OverviewRow: View {
         let state = model.providers[id]
         let snapshot = state?.snapshot
         let stale = state?.isStale ?? false
-        let binding = (stale ? nil : snapshot?.firstRunOut(includeModelSpecific: false)?.window) ?? snapshot?.bindingWindow
+        let headline = snapshot?.headline(forecast: !stale)
+        let binding = headline?.window
 
         HStack(spacing: 12) {
             LimitRings(windows: snapshot?.ringWindows ?? [], provider: id, lineWidth: 4, gap: 1.5, dimmed: stale)
@@ -325,7 +326,7 @@ private struct OverviewRow: View {
                             .accessibilityLabel("Shown in the menu bar")
                     }
                 }
-                subtitle(state: state, snapshot: snapshot, binding: binding)
+                subtitle(state: state, snapshot: snapshot, headline: headline)
                     .font(.system(size: 12))
                     .lineLimit(1)
                 if let state, state.hasSeveralAccounts {
@@ -351,7 +352,9 @@ private struct OverviewRow: View {
     }
 
     @ViewBuilder
-    private func subtitle(state: ProviderState?, snapshot: ProviderSnapshot?, binding: LimitWindow?) -> some View {
+    private func subtitle(
+        state: ProviderState?, snapshot: ProviderSnapshot?, headline: (window: LimitWindow, runOut: Date?)?
+    ) -> some View {
         if let error = state?.error {
             Label(StaleText.short(id: id, error: error), systemImage: "exclamationmark.triangle.fill")
                 .labelStyle(TightLabel())
@@ -363,11 +366,11 @@ private struct OverviewRow: View {
             }
             .foregroundStyle(incident.severity == .maintenance ? AnyShapeStyle(.secondary) : AnyShapeStyle(incident.severity.color))
             .help(incident.summary)
-        } else if let runOut = snapshot?.firstRunOut(includeModelSpecific: false) {
-            Text("\(runOut.window.title) runs out in \(Format.countdown(to: runOut.at))")
+        } else if let headline, let runOut = headline.runOut {
+            Text("\(headline.window.title) runs out in \(Format.countdown(to: runOut))")
                 .foregroundStyle(.orange)
-        } else if let binding {
-            Text(ResetText.short(binding)).foregroundStyle(.secondary)
+        } else if let headline {
+            Text(ResetText.short(headline.window)).foregroundStyle(.secondary)
         } else if state?.snapshot != nil {
             Text(snapshot?.windows.isEmpty == false ? "Model-specific limits only" : "No limits reported")
                 .foregroundStyle(.secondary)

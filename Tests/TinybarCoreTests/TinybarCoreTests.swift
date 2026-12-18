@@ -337,6 +337,42 @@ private func autoPool(
     #expect(snapshot.firstRunOut(includeModelSpecific: false)?.at == now.addingTimeInterval(3600))
 }
 
+@Test func headlineLeadsWithAUsedUpWindowBeforeAForecast() {
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    // Codex in the bug report: the 5-hour window used up, the weekly one forecast to run out.
+    let weekly = LimitWindow(
+        id: "weekly", title: "Weekly", usedPercent: 60,
+        resetsAt: now.addingTimeInterval(4 * 86400), durationSeconds: 7 * 86400)  // runs out in 2d
+    let usedUp = fiveHour(used: 100, elapsedHours: 4, asOf: now)
+    let blocked = ProviderSnapshot(provider: .codex, plan: nil, windows: [weekly, usedUp], fetchedAt: now)
+    #expect(blocked.firstRunOut()?.window.id == "weekly")
+    #expect(blocked.headline()?.window.id == "session")
+    #expect(blocked.headline()?.runOut == nil)
+
+    // Both used up: the one that resets last, when it's usable again.
+    var weeklyUsedUp = weekly
+    weeklyUsedUp.usedPercent = 100
+    let both = ProviderSnapshot(provider: .codex, plan: nil, windows: [usedUp, weeklyUsedUp], fetchedAt: now)
+    #expect(both.headline()?.window.id == "weekly")
+
+    // A used-up model-specific window doesn't block the Provider.
+    var opus = usedUp
+    opus.id = "opus"
+    opus.isModelSpecific = true
+    let session = fiveHour(used: 20, elapsedHours: 4, asOf: now)  // lasts until reset
+    let modelOnly = ProviderSnapshot(provider: .claude, plan: nil, windows: [weekly, session, opus], fetchedAt: now)
+    #expect(modelOnly.headline()?.window.id == "weekly")
+    #expect(modelOnly.headline()?.runOut == now.addingTimeInterval(2 * 86400))
+
+    // Without a forecast (a Stale Provider), or with none before a Reset: the least left.
+    #expect(modelOnly.headline(forecast: false)?.window.id == "weekly")
+    #expect(modelOnly.headline(forecast: false)?.runOut == nil)
+    let healthy = ProviderSnapshot(
+        provider: .claude, plan: nil, windows: [fiveHour(used: 30, elapsedHours: 4, asOf: now)], fetchedAt: now)
+    #expect(healthy.headline()?.window.id == "session")
+    #expect(healthy.headline()?.runOut == nil)
+}
+
 @Test func parsesLogTimestampsWithoutAFormatter() throws {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
