@@ -10,7 +10,8 @@ endpoints, with its own home folder, and checks:
     responses and must agree. That keeps the mock honest: a shape the real client rejects fails here,
     not in production. The reports follow what CodexBar's users captured from live accounts.
   - Logins: Tinybar sends the same login as the real CLI, to the same address, and leaves alone what
-    the CLI itself refuses. It never renews a login, and never writes to the CLI's files.
+    the CLI itself refuses. Tinybar itself never renews a login or writes to the CLI's files; once
+    the default login expires, it asks the CLI (ADR 0018).
   - History: resume, fork, foreground and background subagents, and long working directories.
     An independent count of the CLI's logs and Tinybar's ingest must match the mock's token ledger
     and the costs the CLI recorded.
@@ -435,9 +436,14 @@ def logins(root, binary, base):
           "and so does Tinybar", str(error))
     expired = root / "expired"
     write_login(expired, {SCOPE: entry(expires_at=stamp(NOW - timedelta(minutes=1)))})
+    # Where the installer puts it, so Tinybar starts this signed CLI rather than any other on the Mac.
+    (expired / ".grok/bin").mkdir()
+    (expired / ".grok/bin/grok").symlink_to(binary)
     Mock.requests.clear()
     error, *_ = tinybar(expired, base)
-    check(error == "Login expired" and not Mock.requests, "an expired login sends nothing and says so, for the CLI to renew", str(error))
+    ours = [r for r in Mock.requests if r["headers"].get("user-agent") == "Tinybar"]
+    check(error == "Login expired" and not ours and Mock.requests,
+          "an expired login isn't sent: the CLI is asked, and one it can't renew either stays expired", f"{error}, {len(Mock.requests)} requests")
     custom = root / "custom"
     write_login(custom, {SCOPE: entry()})
     (custom / ".grok/config.toml").write_text('[grok_com_config.oidc]\nissuer = "https://idp.example.com"\n')

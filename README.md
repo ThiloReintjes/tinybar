@@ -104,7 +104,7 @@ expires, the card turns stale until you run `claude`, `codex` or `agy` once, ope
 | Cursor | Cursor.app's `state.vscdb`, else your browser's `cursor.com` cookie | `cursor.com/api/usage-summary` | none |
 | OpenCode Go | OpenCode's `~/.local/share/opencode/opencode.db` or `auth.json` | `opencode.ai/zen/go/v1/usage` | `opencode.db`, Go subscription only |
 | Copilot | The Copilot CLI's user through `gh` or `~/.copilot/config.json`, or `~/.config/github-copilot` | `api.github.com/copilot_internal/user` | none |
-| Grok | `~/.grok/auth.json`, from `grok login` | `cli-chat-proxy.grok.com/v1/billing` and `/settings` | `~/.grok/sessions/**/updates.jsonl` |
+| Grok | `~/.grok/auth.json`, from `grok login` | `cli-chat-proxy.grok.com/v1/billing` and `/settings`, else `grok agent stdio` once that login expires | `~/.grok/sessions/**/updates.jsonl` |
 
 The only other requests carry no login. Prices come from `models.dev` once a day, and the latest
 release from GitHub every 6 hours and on Check now. The Claude, OpenAI, Cursor, OpenCode, GitHub and xAI status pages are checked with every poll.

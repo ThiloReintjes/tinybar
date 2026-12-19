@@ -1,19 +1,30 @@
+import CryptoKit
 import Foundation
 
 /// Grok limits, with the login `grok login` keeps. Only the CLI ever renews it: a refresh token can
-/// be used once, so doing that here could sign the user out (ADR 0001, ADR 0012).
+/// be used once, so doing that here could sign the user out (ADR 0001, ADR 0012, ADR 0018).
 public struct GrokProvider: UsageProvider {
     public let id = ProviderID.grok
     private let logins: GrokLogins
     private let session: URLSession
+    /// Only the default login falls back to the CLI; extra login folders stay strictly read-only (SPEC §15).
+    private let cli: GrokCLI?
+    private let backoff: GrokCLI.Backoff
+    private let now: @Sendable () -> Date
 
     public init(session: URLSession = .tinybar) {
-        self.init(logins: GrokLogins(), session: session)
+        self.init(logins: GrokLogins(), session: session, cli: .installed)
     }
 
-    init(logins: GrokLogins, session: URLSession = .tinybar) {
+    init(
+        logins: GrokLogins, session: URLSession = .tinybar, cli: GrokCLI? = nil,
+        backoff: GrokCLI.Backoff = GrokCLI.Backoff(), now: @escaping @Sendable () -> Date = Date.init)
+    {
         self.logins = logins
         self.session = session
+        self.cli = cli
+        self.backoff = backoff
+        self.now = now
     }
 
     public func isConfigured() -> Bool {
@@ -28,7 +39,20 @@ public struct GrokProvider: UsageProvider {
 
     public func fetch() async throws -> ProviderSnapshot {
         guard let login = logins.find(), let base = logins.apiBase else { throw ProviderError.notConfigured }
-        if let ends = login.expiresAt, ends <= Date() { throw ProviderError.loginExpired }
+        let current = now()
+        if let ends = login.expiresAt, ends <= current {
+            guard let cli, await backoff.permitsAttempt(for: login.fingerprint, at: current) else {
+                throw ProviderError.loginExpired
+            }
+            // The login lasts six hours, so asking the CLI once it expires keeps the limits showing
+            // between its runs (ADR 0018).
+            if let snapshot = try? await cli.fetch(logins, now: now) {
+                await backoff.reset()
+                return snapshot
+            }
+            await backoff.recordFailure(for: login.fingerprint, at: now())
+            throw ProviderError.loginExpired
+        }
         guard HTTP.isHeaderSafe(login.token) else { throw ProviderError.loginExpired }
         return try await GrokUsageAPI.fetch(base: base, login: login, session: session)
     }
@@ -47,6 +71,8 @@ struct GrokLogins: Sendable {
         var email: String?
         var team: Team?
         var expiresAt: Date?
+        /// Hash of `auth.json` so backoff clears as soon as the user renews the login, without keeping the token.
+        var fingerprint: String = ""
     }
 
     /// The CLI's own login, as its installer names it, then the one older versions kept.
@@ -85,7 +111,9 @@ struct GrokLogins: Sendable {
         else { return nil }
         // The first entry with a token is the login. If the CLI won't use that one, it doesn't try the next.
         let entry = Self.scopes.lazy.compactMap { entries[$0] as? [String: Any] }.first { Self.text($0["key"]) != nil }
-        return entry.flatMap(Self.login)
+        guard var login = entry.flatMap(Self.login) else { return nil }
+        login.fingerprint = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+        return login
     }
 
     private var isCustomDeployment: Bool {

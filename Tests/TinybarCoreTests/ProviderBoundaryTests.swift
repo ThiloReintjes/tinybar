@@ -213,6 +213,53 @@ struct ProviderProcessTests {
         }
     }
 
+    @Test func grokIsAskedLikeAnEditorAsksItAndGetsToFinishUp() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let done = root.appendingPathComponent("done")
+        try withCLI("""
+        [ "$1 $2" = "agent stdio" ] || exit 1
+        read initialize
+        case "$initialize" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+        printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+        printf '%s\\n' '{"jsonrpc":"2.0","method":"_x.ai/models/update","params":{}}'
+        read billing
+        case "$billing" in *'"method":"_x.ai/billing"'*) ;; *) exit 1 ;; esac
+        printf '{"jsonrpc":"2.0","id":2,"result":{"home":"%s"}}\\n' "$GROK_HOME"
+        read rest
+        /bin/sleep 0.5
+        touch '\(done.path)'
+        """) { executable, pidFile in
+            let home = root.appendingPathComponent("grok-home")
+            let data = try GrokCLI.run(executable: executable, logins: GrokLogins(home: home, env: [:]), timeout: 5)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["home"] as? String == home.path, "the CLI uses the login Tinybar read")
+            #expect(FileManager.default.fileExists(atPath: done.path), "once its input closes, it gets to finish")
+            let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+            #expect(kill(pid, 0) == -1)
+        }
+    }
+
+    @Test func grokErrorsDoNotWaitForGraceAndStillReapChild() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try withCLI("""
+        read initialize
+        printf '%s\\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"nope"}}'
+        /bin/sleep 4
+        """) { executable, pidFile in
+            let start = Date()
+            #expect(throws: ProviderError.unexpected("grok agent request failed")) {
+                try GrokCLI.run(executable: executable, logins: GrokLogins(home: root, env: [:]), timeout: 5)
+            }
+            #expect(Date().timeIntervalSince(start) < 2, "failed runs skip the 3-second grace")
+            let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+            #expect(kill(pid, 0) == -1)
+        }
+    }
+
     @Test func codexClosedInputDoesNotSignalTheApp() throws {
         try withCLI("""
         read initialize
