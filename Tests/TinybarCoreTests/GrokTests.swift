@@ -326,14 +326,66 @@ private final class XAIServer: URLProtocol, @unchecked Sendable {
     }
 }
 
-private func fetch(_ token: String, _ extra: [String: Any] = [:]) async throws -> ProviderSnapshot {
+/// A CLI that isn't installed, unless a test gives it an answer.
+private let noCLI = GrokCLI { _ in throw ProviderError.notConfigured }
+
+private func fetch(_ token: String, _ extra: [String: Any] = [:], cli: GrokCLI? = noCLI) async throws -> ProviderSnapshot {
     let f = try Files()
     try f.auth([scope: entry(token, extra: extra)])
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [XAIServer.self]
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
-    return try await GrokProvider(logins: f.logins(), session: session).fetch()
+    return try await GrokProvider(logins: f.logins(), session: session, cli: cli).fetch()
+}
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    init(_ start: Date = Date(timeIntervalSince1970: 1_800_000_000)) {
+        current = start
+    }
+
+    var now: Date { lock.withLock { current } }
+    func advance(by seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+/// What `_x.ai/billing` answered the real CLI 1.0.112 on 2026-12-18, with the week moved out of the way.
+private let cliAnswer = #"""
+{"config":{"creditUsagePercent":3.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2999-12-18T02:44:02.865+00:00",
+ "end":"2999-12-25T02:44:02.865+00:00"},"prepaidBalance":{"val":0},"isUnifiedBillingUser":true,
+ "billingPeriodStart":"2999-12-18T02:44:02.865+00:00","billingPeriodEnd":"2999-12-25T02:44:02.865+00:00"},"subscription_tier":"SuperGrok"}
+"""#
+
+/// Counts its runs and remembers which Grok home each was for.
+private final class CLIRuns: @unchecked Sendable {
+    private let lock = NSLock()
+    private var homes: [URL] = []
+    private var outcome: Result<String, ProviderError> = .success(cliAnswer)
+    var seen: [URL] { lock.withLock { homes } }
+
+    func set(_ next: Result<String, ProviderError>) { lock.withLock { outcome = next } }
+
+    func answering(_ body: String) -> GrokCLI {
+        set(.success(body))
+        return cli()
+    }
+
+    func failing(_ error: ProviderError) -> GrokCLI {
+        set(.failure(error))
+        return cli()
+    }
+
+    private func cli() -> GrokCLI {
+        GrokCLI { logins in
+            let current = self.lock.withLock {
+                self.homes.append(logins.home)
+                return self.outcome
+            }
+            return Data(try current.get().utf8)
+        }
+    }
 }
 
 /// The serialized suite keeps `XAIServer.seen()` to one test at a time.
@@ -379,8 +431,123 @@ struct GrokRequestTests {
         let before = XAIServer.seen().count
         await #expect(throws: ProviderError.loginExpired) { try await fetch("old", ["expires_at": "2020-01-01T00:00:00Z"]) }
         #expect(XAIServer.seen().count == before)
+        let runs = CLIRuns()
+        _ = try await fetch("old", ["expires_at": "2020-01-01T00:00:00Z"], cli: runs.answering(cliAnswer))
+        #expect(XAIServer.seen().count == before && runs.seen.count == 1, "the CLI is asked instead")
         #expect(try await fetch("fresh", ["expires_at": "2999-01-01T00:00:00Z"]).windows.count == 1)
         #expect(try await fetch("odd-date", ["expires_at": "soon"]).windows.count == 1, "the server decides what a bad date can't")
+    }
+
+    /// It renews the login as it starts, which an expired one needs every few hours.
+    @Test func anExpiredLoginIsReadThroughTheCLI() async throws {
+        let runs = CLIRuns()
+        let s = try await fetch("old", ["expires_at": "2020-01-01T00:00:00Z"], cli: runs.answering(cliAnswer))
+        #expect(s.source == .cliProcess && s.plan == "SuperGrok" && s.windows.map(\.usedPercent) == [3])
+        #expect(s.windows.first?.title == "Weekly")
+        #expect(runs.seen.allSatisfy { $0.lastPathComponent == "home" }, "the CLI renews the login in the folder it was read from")
+    }
+
+    @Test func aRefusedLoginDoesNotStartTheCLI() async throws {
+        let runs = CLIRuns()
+        let cli = runs.answering(cliAnswer)
+        await #expect(throws: ProviderError.loginExpired) { try await fetch("bad", cli: cli) }
+        await #expect(throws: ProviderError.loginExpired) { try await fetch("denied", cli: cli) }
+        let team: [String: Any] = ["principal_type": "Team", "team_id": "t1"]
+        await #expect(throws: GrokUsageAPI.noTeamUsage) { try await fetch("denied", team, cli: cli) }
+        #expect(runs.seen.isEmpty, "only an expired `expires_at` falls back to the CLI")
+    }
+
+    @Test func anExtraLoginFolderNeverStartsTheCLI() async throws {
+        let f = try Files()
+        try f.auth([scope: entry("old", extra: ["expires_at": "2020-01-01T00:00:00Z"])])
+        // Extra folders construct GrokProvider without a CLI, keeping them strictly read-only (SPEC §15).
+        let before = XAIServer.seen().count
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [XAIServer.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        await #expect(throws: ProviderError.loginExpired) {
+            try await GrokProvider(logins: f.logins(), session: session).fetch()
+        }
+        #expect(XAIServer.seen().count == before)
+    }
+
+    @Test func aFailedCLIBacksOffUntilTimePassesOrTheFileChanges() async throws {
+        let f = try Files()
+        try f.auth([scope: entry("old", extra: ["expires_at": "2020-01-01T00:00:00Z"])])
+        let clock = TestClock()
+        let runs = CLIRuns()
+        let provider = GrokProvider(
+            logins: f.logins(), cli: runs.failing(.unexpected("grok agent request failed")), now: { clock.now })
+
+        // First failure backs off for 15 minutes.
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == 1)
+        clock.advance(by: 14 * 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == 1, "still inside the 15-minute backoff")
+
+        // Second failure doubles to 30 minutes.
+        clock.advance(by: 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == 2)
+        clock.advance(by: 29 * 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == 2)
+
+        // Repeated failures cap at 6 hours.
+        for delayMinutes in [30, 60, 120, 240, 360] {
+            clock.advance(by: TimeInterval(delayMinutes * 60))
+            await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        }
+        let afterCap = runs.seen.count
+        #expect(afterCap == 7)
+        clock.advance(by: 6 * 3600 - 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == afterCap)
+        clock.advance(by: 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == afterCap + 1, "backoff caps at 6 hours")
+
+        // Changing auth.json clears backoff right away, and a success resets the delay back to 15 minutes.
+        try f.auth([scope: entry("renewed-but-expired", extra: ["expires_at": "2020-01-02T00:00:00Z"])])
+        runs.set(.success(cliAnswer))
+        let snapshot = try await provider.fetch()
+        #expect(snapshot.source == .cliProcess && runs.seen.count == afterCap + 2)
+
+        runs.set(.failure(.unexpected("grok agent request failed")))
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        clock.advance(by: 15 * 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == afterCap + 4, "delay reset to 15 minutes after a success")
+    }
+
+    @Test func aMissingCLIBacksOffToo() async throws {
+        let f = try Files()
+        try f.auth([scope: entry("old", extra: ["expires_at": "2020-01-01T00:00:00Z"])])
+        let clock = TestClock()
+        let runs = CLIRuns()
+        let provider = GrokProvider(logins: f.logins(), cli: runs.failing(.notConfigured), now: { clock.now })
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        clock.advance(by: 5 * 60)
+        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == 1)
+    }
+
+    @Test func aCLIThatCantAnswerLeavesTheLoginExpired() async throws {
+        let expired: [String: Any] = ["expires_at": "2020-01-01T00:00:00Z"]
+        for body in ["", "<html>", #"{"config":"#, #"{"config":{}}"#] {
+            await #expect(throws: ProviderError.loginExpired) { try await fetch("old", expired, cli: CLIRuns().answering(body)) }
+        }
+        let failing = GrokCLI { _ in throw ProviderError.unexpected("grok agent request failed") }
+        await #expect(throws: ProviderError.loginExpired) { try await fetch("old", expired, cli: failing) }
+    }
+
+    @Test func aPlanThatCantBeReadStillShowsTheLimits() async throws {
+        let expired: [String: Any] = ["expires_at": "2020-01-01T00:00:00Z"]
+        let odd = cliAnswer.replacingOccurrences(of: #""subscription_tier":"SuperGrok""#, with: #""subscription_tier":5"#)
+        let s = try await fetch("old", expired, cli: CLIRuns().answering(odd))
+        #expect(s.plan == nil && s.windows.count == 1)
     }
 
     @Test func aTokenThatCantBeAHeaderIsntSent() async throws {
