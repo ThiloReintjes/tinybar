@@ -219,7 +219,8 @@ struct ProviderProcessTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let done = root.appendingPathComponent("done")
         try withCLI("""
-        [ "$1 $2" = "agent stdio" ] || exit 1
+        [ "$*" = "agent --no-leader stdio" ] || exit 1
+        [ "$GROK_DISABLE_AUTOUPDATER" = 1 ] || exit 1
         read initialize
         case "$initialize" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
         printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
@@ -228,6 +229,7 @@ struct ProviderProcessTests {
         case "$billing" in *'"method":"_x.ai/billing"'*) ;; *) exit 1 ;; esac
         printf '{"jsonrpc":"2.0","id":2,"result":{"home":"%s"}}\\n' "$GROK_HOME"
         read rest
+        /usr/bin/head -c 200000 /dev/zero
         /bin/sleep 0.5
         touch '\(done.path)'
         """) { executable, pidFile in
@@ -241,7 +243,8 @@ struct ProviderProcessTests {
         }
     }
 
-    @Test func grokErrorsDoNotWaitForGraceAndStillReapChild() throws {
+    /// It may still be saving a renewed login when a call fails, so it gets the grace then too.
+    @Test func grokErrorsStillGetGraceThenReapChild() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -254,7 +257,8 @@ struct ProviderProcessTests {
             #expect(throws: ProviderError.unexpected("grok agent request failed")) {
                 try GrokCLI.run(executable: executable, logins: GrokLogins(home: root, env: [:]), timeout: 5)
             }
-            #expect(Date().timeIntervalSince(start) < 2, "failed runs skip the 3-second grace")
+            let elapsed = Date().timeIntervalSince(start)
+            #expect(elapsed >= 3.5 && elapsed < 5, "a failed run still gets to exit by itself before the deadline")
             let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
             #expect(kill(pid, 0) == -1)
         }

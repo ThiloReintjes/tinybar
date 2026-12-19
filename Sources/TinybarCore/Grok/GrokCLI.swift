@@ -49,15 +49,19 @@ struct GrokCLI: Sendable {
     static func run(executable: String, logins: GrokLogins, timeout: TimeInterval = 30) throws -> Data {
         var env = logins.env
         env["GROK_HOME"] = logins.home.path
+        // Its background updater would outlive the run and could replace the user's CLI.
+        env["GROK_DISABLE_AUTOUPDATER"] = "1"
         env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
         // A private empty directory, so no project's files are looked through, as for agy.
         let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("tinybar-grok-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
         return try StdioRPC.run(
-            name: "grok agent", executable: executable, arguments: ["agent", "stdio"], environment: env, directory: workDir,
-            // A few seconds to finish writing what it saves as it starts, rather than be killed mid-write.
-            timeout: timeout, grace: 3
+            name: "grok agent", executable: executable, arguments: ["agent", "--no-leader", "stdio"], environment: env, directory: workDir,
+            // `--no-leader`: a leader would start a daemon outside the process group.
+            // Until the deadline to exit by itself: a renewal in flight can take 5 s, and killing it
+            // mid-write could spend the one-use refresh token.
+            timeout: timeout, grace: timeout
         ) { rpc in
             try rpc.send(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": 1, "clientCapabilities": [String: Any]()]])
             _ = try rpc.response(id: 1)

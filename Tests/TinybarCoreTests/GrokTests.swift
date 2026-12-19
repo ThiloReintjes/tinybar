@@ -509,17 +509,18 @@ struct GrokRequestTests {
         await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
         #expect(runs.seen.count == afterCap + 1, "backoff caps at 6 hours")
 
-        // Changing auth.json clears backoff right away, and a success resets the delay back to 15 minutes.
+        // Changing auth.json clears backoff right away.
         try f.auth([scope: entry("renewed-but-expired", extra: ["expires_at": "2020-01-02T00:00:00Z"])])
         runs.set(.success(cliAnswer))
         let snapshot = try await provider.fetch()
         #expect(snapshot.source == .cliProcess && runs.seen.count == afterCap + 2)
 
-        runs.set(.failure(.unexpected("grok agent request failed")))
+        // It answered but left the login expired, so the next refresh doesn't start it again.
         await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
+        #expect(runs.seen.count == afterCap + 2)
         clock.advance(by: 15 * 60)
-        await #expect(throws: ProviderError.loginExpired) { try await provider.fetch() }
-        #expect(runs.seen.count == afterCap + 4, "delay reset to 15 minutes after a success")
+        _ = try await provider.fetch()
+        #expect(runs.seen.count == afterCap + 3)
     }
 
     @Test func aMissingCLIBacksOffToo() async throws {
