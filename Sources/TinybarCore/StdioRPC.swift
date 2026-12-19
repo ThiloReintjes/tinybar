@@ -15,7 +15,8 @@ struct StdioRPC {
     }
 
     /// `grace` is how long the CLI gets to exit by itself once its input closes, for one that saves
-    /// state as it goes. Past it, or past `timeout`, the group is killed.
+    /// state as it goes, even after a failed call, since it may still be saving. Past it, or past
+    /// `timeout`, the group is killed.
     static func run<T>(
         name: String, executable: String, arguments: [String], environment: [String: String],
         directory: URL? = nil, timeout: TimeInterval, grace: TimeInterval = 0,
@@ -42,10 +43,9 @@ struct StdioRPC {
         // Process creates its own group on macOS; include an npm launcher's native child.
         let pid = process.processIdentifier
         let target = getpgid(pid) == pid ? -pid : pid
-        var allowGrace = false
         defer {
             try? stdin.fileHandleForWriting.close()
-            if allowGrace, grace > 0 {
+            if grace > 0 {
                 let waitUntil = min(DispatchTime.now() + grace, deadline)
                 if waitUntil > .now() { _ = exited.wait(timeout: waitUntil) }
             }
@@ -59,9 +59,7 @@ struct StdioRPC {
         defer { watchdog.cancel() }
 
         var rpc = StdioRPC(name: name, input: stdin.fileHandleForWriting, reader: LineReader(handle: stdout.fileHandleForReading, name: name))
-        let result = try body(&rpc)
-        allowGrace = true
-        return result
+        return try body(&rpc)
     }
 
     func send(_ object: [String: Any]) throws {
