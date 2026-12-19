@@ -25,7 +25,8 @@ Tinybar handles credentials it doesn't own, so these are the areas of particular
   `~/.config/github-copilot`, `gh auth token` or, only if the user turned Copilot on themselves, the
   `copilot-cli` Keychain item, and goes only to GitHub's API (`api.github.com`, `api.<name>.ghe.com`) or
   this Mac. Grok's comes from `~/.grok/auth.json` and goes only to `cli-chat-proxy.grok.com` or this Mac,
-  and its refresh token, which can be used only once, is never used. A `gh` token can do far more than read Copilot's limits, so sending it anywhere else, or keeping it, is
+  and Tinybar never uses its refresh token, which can be used only once. Once that login expires,
+  Tinybar starts `grok agent stdio`, which renews it itself ([ADR 0018](docs/adr/0018-grok-cli-when-the-login-expires.md)). A `gh` token can do far more than read Copilot's limits, so sending it anywhere else, or keeping it, is
   high severity. Gemini
   limits come from the Antigravity CLI itself, so Tinybar never sees a Google token. Tinybar holds tokens
   in memory only, for the duration of a fetch. Anything
