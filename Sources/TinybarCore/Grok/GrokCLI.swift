@@ -72,11 +72,12 @@ struct GrokCLI: Sendable {
         return FileManager.default.isExecutableFile(atPath: installed) ? installed : Paths.locateCLI("grok", home: home)
     }
 
-    func fetch(_ logins: GrokLogins, now: Date = Date()) async throws -> ProviderSnapshot {
-        guard let answer = try? JSONDecoder().decode(Answer.self, from: try await billing(logins)) else {
+    func fetch(_ logins: GrokLogins, now: @Sendable () -> Date = Date.init) async throws -> ProviderSnapshot {
+        let data = try await billing(logins)
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
             throw ProviderError.unexpected("Unexpected Grok usage response")
         }
-        var snapshot = try GrokUsageAPI.snapshot(from: GrokUsageAPI.Report(config: answer.config), plan: GrokLogins.text(answer.tier), now: now)
+        var snapshot = try GrokUsageAPI.snapshot(from: GrokUsageAPI.Report(config: answer.config), plan: GrokLogins.text(answer.tier), now: now())
         snapshot.source = .cliProcess
         return snapshot
     }

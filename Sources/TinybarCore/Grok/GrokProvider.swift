@@ -46,7 +46,7 @@ public struct GrokProvider: UsageProvider {
             }
             // The login lasts six hours, so asking the CLI once it expires keeps the limits showing
             // between its runs (ADR 0018).
-            if let snapshot = try? await cli.fetch(logins, now: current) {
+            if let snapshot = try? await cli.fetch(logins, now: now) {
                 await backoff.reset()
                 return snapshot
             }

@@ -534,6 +534,31 @@ struct GrokRequestTests {
         #expect(runs.seen.count == 1)
     }
 
+    @Test func cliSnapshotReadsTheClockAfterBillingReturns() async throws {
+        let f = try Files()
+        try f.auth([scope: entry("old", extra: ["expires_at": "2020-01-01T00:00:00Z"])])
+        let periodEnd = try date("2999-12-25T02:44:02.865+00:00")
+
+        // When the clock advances while the CLI runs but stays inside the period, fetchedAt uses the post-call time.
+        let beforeEnd = TestClock(periodEnd.addingTimeInterval(-10))
+        let slowCLI = GrokCLI { _ in
+            beforeEnd.advance(by: 2)
+            return Data(cliAnswer.utf8)
+        }
+        let snapshot = try await GrokProvider(logins: f.logins(), cli: slowCLI, now: { beforeEnd.now }).fetch()
+        #expect(snapshot.fetchedAt == beforeEnd.now)
+
+        // When the period ends while the CLI is running, it is rejected rather than returned as fresh.
+        let crossingEnd = TestClock(periodEnd.addingTimeInterval(-1))
+        let lateCLI = GrokCLI { _ in
+            crossingEnd.advance(by: 5)
+            return Data(cliAnswer.utf8)
+        }
+        await #expect(throws: ProviderError.loginExpired) {
+            try await GrokProvider(logins: f.logins(), cli: lateCLI, now: { crossingEnd.now }).fetch()
+        }
+    }
+
     @Test func aCLIThatCantAnswerLeavesTheLoginExpired() async throws {
         let expired: [String: Any] = ["expires_at": "2020-01-01T00:00:00Z"]
         for body in ["", "<html>", #"{"config":"#, #"{"config":{}}"#] {
