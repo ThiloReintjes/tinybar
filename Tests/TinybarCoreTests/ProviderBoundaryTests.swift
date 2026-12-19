@@ -229,6 +229,7 @@ struct ProviderProcessTests {
         case "$billing" in *'"method":"_x.ai/billing"'*) ;; *) exit 1 ;; esac
         printf '{"jsonrpc":"2.0","id":2,"result":{"home":"%s"}}\\n' "$GROK_HOME"
         read rest
+        /usr/bin/head -c 200000 /dev/zero
         /bin/sleep 0.5
         touch '\(done.path)'
         """) { executable, pidFile in

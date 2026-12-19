@@ -46,6 +46,9 @@ struct StdioRPC {
         defer {
             try? stdin.fileHandleForWriting.close()
             if grace > 0 {
+                // Keep reading, so output it writes while shutting down can't fill the pipe and block it.
+                let output = stdout.fileHandleForReading
+                DispatchQueue.global(qos: .utility).async { _ = try? output.readToEnd() }
                 let waitUntil = min(DispatchTime.now() + grace, deadline)
                 if waitUntil > .now() { _ = exited.wait(timeout: waitUntil) }
             }
