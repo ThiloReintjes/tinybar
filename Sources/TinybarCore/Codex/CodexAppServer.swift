@@ -108,94 +108,22 @@ enum CodexAppServer {
     }
 
     static func runRPC(executable: String, timeout: TimeInterval) throws -> Response {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-s", "read-only", "-a", "never", "app-server"]
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
-        process.environment = env
-        let stdin = Pipe(), stdout = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-        guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-            throw ProviderError.unexpected("Could not prepare codex input")
+        let result = try StdioRPC.run(
+            name: "codex app-server", executable: executable, arguments: ["-s", "read-only", "-a", "never", "app-server"],
+            environment: env, timeout: timeout
+        ) { rpc in
+            try rpc.send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "tinybar", "version": "0.1.0"]]])
+            _ = try rpc.response(id: 1)
+            try rpc.send(["method": "initialized", "params": [String: Any]()])
+            try rpc.send(["id": 2, "method": "account/rateLimits/read", "params": [String: Any]()])
+            return try rpc.result(id: 2)
         }
-
-        do { try process.run() } catch { throw ProviderError.unexpected("Could not launch codex: \(error.localizedDescription)") }
-        // Process creates its own group on macOS; include the npm launcher's native child.
-        let pid = process.processIdentifier
-        let target = getpgid(pid) == pid ? -pid : pid
-        defer {
-            try? stdin.fileHandleForWriting.close()
-            kill(target, SIGKILL)
-            process.waitUntilExit()
-        }
-
-        // SIGTERM can be ignored; kill the group so inherited stdout handles close too.
-        let watchdog = DispatchWorkItem { kill(target, SIGKILL) }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
-        defer { watchdog.cancel() }
-
-        func send(_ object: [String: Any]) throws {
-            var data = try JSONSerialization.data(withJSONObject: object)
-            data.append(0x0A)
-            do { try stdin.fileHandleForWriting.write(contentsOf: data) }
-            catch { throw ProviderError.unexpected("codex app-server closed its input") }
-        }
-
-        var reader = LineReader(handle: stdout.fileHandleForReading)
-        func response(id: Int) throws -> [String: Any] {
-            while let line = try reader.next() {
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      (obj["id"] as? NSNumber)?.intValue == id
-                else { continue }
-                if obj["error"] is [String: Any] {
-                    // CLI errors can include upstream response bodies or credential details.
-                    throw ProviderError.unexpected("codex app-server request failed")
-                }
-                return obj
-            }
-            throw ProviderError.unexpected("codex app-server exited without answering")
-        }
-
-        try send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "tinybar", "version": "0.1.0"]]])
-        _ = try response(id: 1)
-        try send(["method": "initialized", "params": [String: Any]()])
-        try send(["id": 2, "method": "account/rateLimits/read", "params": [String: Any]()])
-        let message = try response(id: 2)
-        guard let result = message["result"] as? [String: Any] else { throw ProviderError.unexpected("codex app-server: no result") }
-        let data = try JSONSerialization.data(withJSONObject: result)
         do {
-            return try JSONDecoder().decode(Response.self, from: data)
+            return try JSONDecoder().decode(Response.self, from: result)
         } catch {
             throw ProviderError.unexpected("Unexpected codex app-server response")
-        }
-    }
-}
-
-/// Minimal blocking newline reader over a pipe.
-struct LineReader {
-    let handle: FileHandle
-    private var buffer = Data()
-
-    init(handle: FileHandle) { self.handle = handle }
-
-    mutating func next() throws -> Data? {
-        while true {
-            if let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<nl]
-                buffer.removeSubrange(buffer.startIndex...nl)
-                return Data(line)
-            }
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                guard !buffer.isEmpty else { return nil }
-                defer { buffer.removeAll() }
-                return buffer
-            }
-            buffer.append(chunk)
-            guard buffer.count <= 1 << 20 else { throw ProviderError.unexpected("codex app-server response is too large") }
         }
     }
 }
