@@ -389,6 +389,30 @@ private func autoPool(
     #expect(healthy.headline()?.runOut == nil)
 }
 
+/// The Overview row and the menu bar's Auto, with only this Provider, pick the same window.
+@Test func overviewRowMatchesAutoForOneProvider() {
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    let weekly = LimitWindow(
+        id: "weekly", title: "Weekly", usedPercent: 60,
+        resetsAt: now.addingTimeInterval(4 * 86400), durationSeconds: 7 * 86400)
+    var weeklyUsedUp = weekly
+    weeklyUsedUp.usedPercent = 100
+    let cases: [[LimitWindow]] = [
+        [weekly, fiveHour(used: 100, elapsedHours: 3, asOf: now)],  // #69: 5-hour used up, weekly forecast
+        [weeklyUsedUp, fiveHour(used: 100, elapsedHours: 3, asOf: now)],
+        [weekly, fiveHour(used: 50, elapsedHours: 2, asOf: now)],
+        [weekly, fiveHour(used: 70, elapsedHours: 4.9, asOf: now)],
+        [fiveHour(used: 30, elapsedHours: 4, asOf: now)],
+    ]
+    for windows in cases {
+        let snapshot = ProviderSnapshot(provider: .codex, plan: nil, windows: windows, fetchedAt: now)
+        for stale in [false, true] {
+            let auto = AutoLimit.pick([.init(provider: .codex, snapshot: snapshot, isStale: stale)])
+            #expect(snapshot.headline(forecast: !stale)?.window.id == auto?.window.id)
+        }
+    }
+}
+
 @Test func parsesLogTimestampsWithoutAFormatter() throws {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
