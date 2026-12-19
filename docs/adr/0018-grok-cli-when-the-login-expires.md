@@ -20,5 +20,5 @@ This is the route [ADR 0001](0001-read-only-credentials.md) already takes for Ge
 - Once the default login's `expires_at` passes, a check starts the CLI: about 2 seconds and one short-lived process on this Mac, measured with 1.0.112. As it starts, the CLI also makes its own requests (models, settings, announcements), as ADR 0012 saw.
 - A revoked login, missing binary or offline machine retries with exponential backoff (15 minutes up to 6 hours), and resumes immediately once the user runs `grok` or `grok login`.
 - Extra Grok login folders never start the CLI and stay strictly read-only.
-- Once its input closes the CLI gets up to 3 seconds to exit cleanly so it can finish writing what it saves as it starts, before its process group is killed, after a failed call too, since a renewal can outlast it. The whole call is bounded at 30 seconds.
+- Once its input closes the CLI gets until the 30-second deadline to exit by itself, after a failed call too, so a renewal in flight (up to 5 seconds in the CLI) can finish writing the login before the process group is killed.
 - The Grok CLI is looked for in `~/.grok/bin`, where its installer puts it, then in the usual CLI folders, Nix's included.

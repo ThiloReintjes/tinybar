@@ -257,7 +257,7 @@ struct ProviderProcessTests {
                 try GrokCLI.run(executable: executable, logins: GrokLogins(home: root, env: [:]), timeout: 5)
             }
             let elapsed = Date().timeIntervalSince(start)
-            #expect(elapsed >= 2.5 && elapsed < 4, "failed runs get the 3-second grace, then are killed")
+            #expect(elapsed >= 3.5 && elapsed < 5, "a failed run still gets to exit by itself before the deadline")
             let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
             #expect(kill(pid, 0) == -1)
         }
