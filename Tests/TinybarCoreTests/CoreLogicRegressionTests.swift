@@ -20,6 +20,19 @@ import Testing
     #expect(!ReleaseCheck.isNewer("", than: "0.6.0"))
 }
 
+@Test func usageBarsStackProvidersInTheSameOrderEveryDay() {
+    let now = Date()
+    let days = [DayKey.daysAgo(1, from: now), DayKey.string(for: now)]
+    let rows = days.reversed().flatMap { day in
+        ProviderID.allCases.reversed().map { provider in
+            DailyUsage(day: day, provider: provider, model: "m", project: "", tokens: TokenCounts(input: 10))
+        }
+    }
+    let summary = UsageSummary.build(rows: rows, range: .week, prices: .empty, now: now)
+    #expect(summary.days.map(\.day) == days.flatMap { Array(repeating: $0, count: ProviderID.allCases.count) })
+    #expect(summary.days.map(\.provider) == ProviderID.allCases + ProviderID.allCases)
+}
+
 @Test func summariesExcludeFutureDaysAcrossDST() {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!

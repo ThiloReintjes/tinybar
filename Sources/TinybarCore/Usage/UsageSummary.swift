@@ -104,7 +104,7 @@ public struct UsageSummary: Sendable {
             days: bars.map { key, tokens in
                 let parts = key.split(separator: "|")
                 return DayBar(day: String(parts[0]), provider: ProviderID(rawValue: String(parts[1])) ?? .codex, tokens: tokens)
-            }.sorted { $0.day < $1.day })
+            }.sorted { ($0.day, $0.provider) < ($1.day, $1.provider) })
     }
 
     /// A deleted path's bare name can match one live root, never two distinct repositories.
