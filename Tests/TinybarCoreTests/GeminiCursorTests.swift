@@ -4,7 +4,7 @@ import SQLite3
 @testable import TinybarCore
 import Testing
 
-// MARK: Gemini (agy /usage report)
+// MARK: Gemini (agy usage report)
 
 private let agyReport = #"""
 {"conversation_id":"","status":"SUCCESS","response":"…","command":{"name":"usage","data":{"groups":[
@@ -12,7 +12,7 @@ private let agyReport = #"""
   {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.8,"reset_time":"2026-10-07T11:50:26Z"},
   {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.25,"reset_time":"2026-09-30T16:50:26Z"}]},
  {"name":"Claude and GPT models","buckets":[
-  {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-10-07T11:50:26Z"},
+  {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
   {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.5}]}]}}}
 """#
 
@@ -26,6 +26,7 @@ private let agyReport = #"""
     #expect(s.windows[1].remainingPercent == 80)
     #expect(s.windows[2].title == "Claude & GPT 5-hour" && s.windows[2].isModelSpecific)
     #expect(s.windows[2].resetsAt == nil)
+    #expect(s.windows[3].resetsAt == nil, "an unused bucket's 1970 reset means its window hasn't started")
     #expect(s.windows[1].resetsAt == parseISODate("2026-10-07T11:50:26Z"))
 }
 
@@ -33,6 +34,10 @@ private let agyReport = #"""
     let signedOut = #"{"status":"ERROR","response":"Please sign in to continue"}"#
     #expect(throws: ProviderError.loginExpired) { try AntigravityCLI.snapshot(fromUsageReport: Data(signedOut.utf8)) }
     #expect(throws: ProviderError.self) { try AntigravityCLI.snapshot(fromUsageReport: Data("not json".utf8)) }
+    #expect(AntigravityCLI.failure(stderr: "Error: Please sign in to view account usage.\n") == .loginExpired)
+    #expect(AntigravityCLI.failure(stderr: #"error: unexpected argument "usage""#) == .unexpected("Update Antigravity CLI to 1.5.22 or newer to see limits"))
+    #expect(AntigravityCLI.failure(stderr: "") == .unexpected("agy exited without a usage report"))
+    #expect(AntigravityCLI.failure(stderr: "Offline\nmore details") == .unexpected("agy usage: Offline"))
 }
 
 // MARK: Cursor (usage-summary)

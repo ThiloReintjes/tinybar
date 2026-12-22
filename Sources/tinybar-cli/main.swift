@@ -23,7 +23,8 @@ func printWindows(_ s: ProviderSnapshot) {
         } else {
             ""
         }
-        print(String(format: "  %-24@ %5.1f%% left  resets in %@%@", w.title as NSString, w.remainingPercent, Format.countdown(to: w.resetsAt) as NSString, runOut as NSString))
+        let reset = w.resetsAt == nil ? "" : "resets in \(Format.countdown(to: w.resetsAt))"
+        print(String(format: "  %-24@ %5.1f%% left  %@%@", w.title as NSString, w.remainingPercent, reset as NSString, runOut as NSString))
     }
 }
 

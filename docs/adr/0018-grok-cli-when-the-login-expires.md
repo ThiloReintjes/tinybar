@@ -6,7 +6,7 @@ Direct API reads stay the main route. Only for the CLI's default login, and only
 
 If the CLI isn't found or gives no usable answer, the login stays expired and retries back off exponentially (15 minutes, doubling up to 6 hours) so a revoked login, a missing `grok` binary or an offline Mac doesn't spawn the CLI on every refresh. The backoff clears as soon as `auth.json` changes (tracked by a SHA-256 hash so no token is kept in memory) or a call succeeds and leaves the login renewed. An answer that leaves it expired backs off like a failure.
 
-This is the route [ADR 0001](0001-read-only-credentials.md) already takes for Gemini (`agy -p /usage`) and the Codex fallback (`codex app-server`): the client is started and handles its own login, and Tinybar never sees the refresh token.
+This is the route [ADR 0001](0001-read-only-credentials.md) already takes for Gemini (`agy usage --json`) and the Codex fallback (`codex app-server`): the client is started and handles its own login, and Tinybar never sees the refresh token.
 
 ## Considered options
 

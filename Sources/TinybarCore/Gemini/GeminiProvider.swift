@@ -3,9 +3,10 @@ import Foundation
 /// Gemini limits via the Antigravity CLI (`agy`). Google stopped serving Gemini CLI OAuth to
 /// individual, AI Pro and Ultra accounts in June 2026; Antigravity is where those quotas live now.
 ///
-/// Source: a short-lived `agy -p /usage --output-format json`. It runs the CLI's built-in usage
-/// command (no model turn, no tokens spent), uses and refreshes the CLI's own login, and exits.
-/// Same shape as the `codex app-server` fallback: Tinybar never touches Google tokens itself.
+/// Source: a short-lived `agy usage --json`, the quota probe Antigravity added in 1.5.22. No model
+/// turn, no tokens spent; it uses and refreshes the CLI's own login and exits. Same shape as the
+/// `codex app-server` fallback: Tinybar never touches Google tokens itself. The older `agy -p /usage`
+/// route opens an interactive Google sign-in when logged out instead of failing.
 public struct GeminiProvider: UsageProvider {
     public let id = ProviderID.gemini
 
@@ -97,13 +98,15 @@ enum AntigravityCLI {
                 default: nil
                 }
                 let kind = WindowKind(durationSeconds: seconds)
+                // A bucket nobody has used yet reports the Unix epoch: its window hasn't started.
+                let resetsAt = bucket.resetTime.flatMap(parseISODate).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
                 let base = kind.idComponent ?? bucket.id ?? bucket.window ?? "limit"
                 let title = WindowKind.title(durationSeconds: seconds)
                 windows.append(LimitWindow(
                     id: prefix.map { "\($0)-\(base)" } ?? base,
                     title: label.map { "\($0) \(title)" } ?? title,
                     usedPercent: min(max((1 - fraction) * 100, 0), 100),
-                    resetsAt: bucket.resetTime.flatMap(parseISODate),
+                    resetsAt: resetsAt,
                     durationSeconds: seconds,
                     isModelSpecific: !isGemini))
             }
@@ -119,18 +122,33 @@ enum AntigravityCLI {
     // MARK: Process
 
     static let maxOutput = 1 << 20
+    static let minimumVersion = "1.5.22"
 
-    /// Runs the usage command in a private empty directory (so no project context is loaded),
-    /// with logging off and stdin closed, and kills it if it hangs.
+    /// Reads why `agy usage` printed no report: it says so on stderr and exits non-zero.
+    static func failure(stderr: String) -> ProviderError {
+        if stderr.localizedCaseInsensitiveContains("please sign in") { return .loginExpired }
+        if stderr.contains(#"unexpected argument "usage""#) {
+            return .unexpected("Update Antigravity CLI to \(minimumVersion) or newer to see limits")
+        }
+        let line = stderr.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return .unexpected(line.isEmpty ? "agy exited without a usage report" : "agy usage: \(line.prefix(200))")
+    }
+
+    /// Runs `agy usage --json` in a private empty directory, with stdin closed and stderr in a file
+    /// there (so a chatty stderr can't block stdout), and kills the process group if it hangs.
     static func runUsage(executable: String, timeout: TimeInterval = 45) throws -> Data {
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tinybar-agy-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
+        let stderrURL = workDir.appendingPathComponent("stderr")
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let stderrHandle = try? FileHandle(forWritingTo: stderrURL)
+        defer { try? stderrHandle?.close() }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-p", "/usage", "--output-format", "json", "--log-file", "/dev/null"]
+        process.arguments = ["usage", "--json"]
         process.currentDirectoryURL = workDir
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
@@ -138,7 +156,7 @@ enum AntigravityCLI {
         let stdout = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderrHandle ?? FileHandle.nullDevice
 
         do { try process.run() } catch { throw ProviderError.unexpected("Could not launch agy: \(error.localizedDescription)") }
         let pid = process.processIdentifier
@@ -161,8 +179,16 @@ enum AntigravityCLI {
         }
         guard output.count <= maxOutput else { throw ProviderError.unexpected("agy usage report is too large") }
         process.waitUntilExit()
-        guard process.terminationReason == .exit, !output.isEmpty else {
-            throw ProviderError.unexpected("agy exited without a usage report")
+        try? stderrHandle?.close()
+        guard process.terminationReason == .exit, process.terminationStatus == 0, !output.isEmpty else {
+            let errData: Data
+            if let reader = try? FileHandle(forReadingFrom: stderrURL) {
+                defer { try? reader.close() }
+                errData = reader.readData(ofLength: 16_384)
+            } else {
+                errData = Data()
+            }
+            throw Self.failure(stderr: String(decoding: errData, as: UTF8.self))
         }
         return output
     }

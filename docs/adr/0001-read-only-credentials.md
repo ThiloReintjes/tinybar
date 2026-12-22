@@ -4,7 +4,7 @@ Tinybar uses the logins that the official clients already keep: Claude Code's an
 
 We accept stale data so that Tinybar's traffic looks like the client's own read-only traffic, which keeps the risk of an account being flagged low. Rotating a refresh token behind a CLI's back can also sign the user out of that CLI. CodexBar refreshes tokens for some providers, for example by rewriting the Gemini CLI's credential file; we deliberately don't copy that.
 
-Where a Provider exposes no readable token, Tinybar runs the client itself for a single read-only call and lets it handle its own login: `agy -p /usage` for Gemini, and `codex app-server` as the Codex fallback. Tinybar never sees a Google token.
+Where a Provider exposes no readable token, Tinybar runs the client itself for a single read-only call and lets it handle its own login: `agy usage --json` for Gemini, and `codex app-server` as the Codex fallback. Tinybar never sees a Google token.
 
 ## Consequences
 

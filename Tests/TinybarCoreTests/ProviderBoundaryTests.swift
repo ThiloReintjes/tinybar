@@ -181,6 +181,33 @@ private func withCLI(_ body: String, test: (String, URL) throws -> Void) throws 
 
 @Suite(.serialized)
 struct ProviderProcessTests {
+    @Test func antigravityRunsUsageSubcommandAndMapsStderrFailures() throws {
+        try withCLI("""
+        [ "$*" = "usage --json" ] || exit 1
+        echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75}]}]}}}'
+        """) { executable, _ in
+            let output = try AntigravityCLI.runUsage(executable: executable, timeout: 5)
+            let snapshot = try AntigravityCLI.snapshot(fromUsageReport: output)
+            #expect(snapshot.windows.first?.remainingPercent == 75)
+        }
+        try withCLI("""
+        echo 'Error: Please sign in to view account usage.' >&2
+        exit 1
+        """) { executable, _ in
+            #expect(throws: ProviderError.loginExpired) {
+                _ = try AntigravityCLI.runUsage(executable: executable, timeout: 5)
+            }
+        }
+        try withCLI("""
+        echo 'error: unexpected argument "usage"' >&2
+        exit 1
+        """) { executable, _ in
+            #expect(throws: ProviderError.unexpected("Update Antigravity CLI to 1.5.22 or newer to see limits")) {
+                _ = try AntigravityCLI.runUsage(executable: executable, timeout: 5)
+            }
+        }
+    }
+
     @Test func providerProcessesCannotIgnoreTheirDeadline() throws {
         // A finite sleep bounds the test itself even if the production watchdog regresses.
         for codex in [true, false] {
