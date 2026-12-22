@@ -66,8 +66,13 @@ public struct PriceTable: Sendable {
     public static let empty = PriceTable(prices: [:], fetchedAt: nil)
 
     public func price(provider: ProviderID, model: String) -> ModelPrice? {
-        guard let table = prices[provider] else { return nil }
         let key = ModelName.normalize(model)
+        let tableProvider: ProviderID = if provider == .gemini {
+            key.hasPrefix("claude-") ? .claude : key.hasPrefix("gpt-") ? .codex : .gemini
+        } else {
+            provider
+        }
+        guard let table = prices[tableProvider] else { return nil }
         if let exact = table[key] { return exact }
         // Dated snapshots use their base id; providers spell dates as YYYYMMDD or YYYY-MM-DD.
         if case let base = ModelName.undated(key), base != key {

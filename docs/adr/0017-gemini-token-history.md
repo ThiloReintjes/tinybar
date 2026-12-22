@@ -2,8 +2,8 @@
 
 Gemini showed limits only. The Antigravity CLI (`agy`) keeps one SQLite database per
 conversation in `~/.gemini/antigravity-cli/conversations/<id>.db`, and each holds the usage of
-every model request. We read them for token history under the Gemini Provider and price them
-from models.dev's `google` models.
+every model request. We read them for token history under the Gemini Provider and price each
+model from its maker's models.dev table (`google`, `anthropic` or `openai`).
 
 An app that runs agy for you keeps its own state folder: `agy --gemini-dir <dir> --app-data-dir
 <name>` writes to `<dir>/<name>` with the same layout. Most of a user's agy use can be there. As
@@ -62,8 +62,9 @@ counted from both folders by the script.
 ## Consequences
 
 - models.dev lists `gemini-4-neon` but not `gemini-3.8-flash-n`, which agy also uses. Its tokens
-  show with no price, and totals carry a plus sign. A Claude or GPT model served through
-  Antigravity has no price either, since the `google` table doesn't list it.
+  show with no price, and totals carry a plus sign. Claude and GPT models served through
+  Antigravity are priced from their maker's table (`anthropic` or `openai`) by exact model ID or
+  dated base ID (ADR 0004).
 - The prices cache moved to format 3, so a cache written before Gemini's prices is fetched again.
 - A request whose reply never completes, interrupted or cut off by a crash, is not counted.
   In the rows seen, agy had recorded no tokens for one.
