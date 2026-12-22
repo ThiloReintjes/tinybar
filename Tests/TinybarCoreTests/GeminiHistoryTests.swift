@@ -243,10 +243,18 @@ private let completed: Int64 = 1_796_298_626
     #expect(try await migrated.daily(since: "0000", provider: .codex).first?.tokens.input == 42)
 }
 
-@Test func geminiPricesComeFromGoogleAndUnknownModelsStayUnpriced() throws {
-    let table = try PriceTable.parse(Data(#"{"google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}"#.utf8), fetchedAt: nil)
+@Test func geminiPricesComeFromMakersTablesAndUnknownModelsStayUnpriced() throws {
+    let json = #"""
+    {"anthropic":{"models":{"claude-opus-5-5":{"cost":{"input":5,"output":25}}}},
+     "openai":{"models":{"gpt-6-astra":{"cost":{"input":6,"output":30}}}},
+     "google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}
+    """#
+    let table = try PriceTable.parse(Data(json.utf8), fetchedAt: nil)
     let tokens = TokenCounts(input: 1_000_000, output: 100_000, cacheRead: 2_000_000)
     #expect(table.cost(provider: .gemini, model: "gemini-4-neon", tokens: tokens) == 3 + 1.5 + 0.3)
+    #expect(table.price(provider: .gemini, model: "claude-opus-5-5")?.input == 5)
+    #expect(table.price(provider: .gemini, model: "claude-opus-5-5-20260101")?.output == 25)
+    #expect(table.price(provider: .gemini, model: "gpt-6-astra")?.output == 30)
     #expect(table.cost(provider: .gemini, model: "gemini-3.8-flash-n", tokens: tokens) == nil)
 }
 

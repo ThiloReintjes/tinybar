@@ -69,7 +69,7 @@ Google stopped serving Gemini CLI OAuth to individual, AI Pro and Ultra accounts
 1. **Antigravity CLI**: a short-lived `agy -p /usage --output-format json`, run in an empty temporary directory with logging off. It is the CLI's built-in usage command: no model turn, no tokens. `agy` uses and refreshes its own login; Tinybar never reads Google tokens.
 
 Displayed: the "Gemini Models" 5h and weekly windows, plus Antigravity's "Claude and GPT models" 5h and weekly windows as model-specific windows. No plan name (the report has none).
-Enabled automatically when `agy` and `~/.gemini/antigravity-cli` exist. Token history from the CLI's conversation databases (§9, ADR 0017), priced from models.dev's `google` models.
+Enabled automatically when `agy` and `~/.gemini/antigravity-cli` exist. Token history from the CLI's conversation databases (§9, ADR 0017), priced from each model's maker table on models.dev (`google`, `anthropic`, `openai`).
 
 ### Cursor
 1. **Cursor.app login**: `cursorAuth/accessToken` from a private snapshot of `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` and its WAL, when present. Tinybar retries the snapshot once if either file changes while copying. It sends the token as the `WorkosCursorSessionToken=<userID>::<token>` cookie and skips it within 60 s of expiry. For a `cursor-safe-storage:v1:` token, it reads the `Cursor Safe Storage` Keychain item only after Cursor is turned on in Settings or on a manual **Check now** (ADR 0014).
