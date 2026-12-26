@@ -359,7 +359,7 @@ private func agyKind(defaultFolder: URL) -> LogFolderKind {
     #expect(AddedLoginFolders.logKinds(in: try stateFolder(in: f.dir, "installed", marker: "installation_id")).map(\.provider) == [.gemini])
     #expect(AddedLoginFolders.logKinds(in: try stateFolder(in: f.dir, "bare", marker: nil)).isEmpty)
     #expect(AddedLoginFolders.logKinds(in: f.dir).isEmpty, "conversations alone, no agy files")
-    // It holds no login: limits stay with `agy -p /usage`.
+    // It holds no login: limits stay with `agy usage --json`.
     #expect(AddedLoginFolders.providers(in: try stateFolder(in: f.dir, "acp2")).isEmpty)
     let prompt = AddedLoginFolders.agentPrompt(domain: "d")
     #expect(prompt.contains("Antigravity CLI"))

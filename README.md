@@ -101,7 +101,7 @@ expires Tinybar starts `grok` itself, which renews it ([ADR 0018](docs/adr/0018-
 | -------- | ----- | ----------- | ------------- |
 | Claude | `~/.claude/.credentials.json` or the `Claude Code-credentials` Keychain item | `api.anthropic.com/api/oauth/usage` | `~/.claude/projects` |
 | Codex | `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage`, else a read-only `codex app-server` | `~/.codex/sessions`, `~/.codex/archived_sessions` |
-| Gemini | none | `agy -p /usage`, Antigravity CLI's own report | `~/.gemini/antigravity-cli/conversations/*.db` and an added state folder's, copied first |
+| Gemini | none | `agy usage --json`, Antigravity CLI's own report | `~/.gemini/antigravity-cli/conversations/*.db` and an added state folder's, copied first |
 | Cursor | Cursor.app's `state.vscdb`, else your browser's `cursor.com` cookie | `cursor.com/api/usage-summary` | none |
 | OpenCode Go | OpenCode's `~/.local/share/opencode/opencode.db` or `auth.json` | `opencode.ai/zen/go/v1/usage` | `opencode.db`, Go subscription only |
 | Copilot | The Copilot CLI's user through `gh` or `~/.copilot/config.json`, or `~/.config/github-copilot` | `api.github.com/copilot_internal/user` | none |
