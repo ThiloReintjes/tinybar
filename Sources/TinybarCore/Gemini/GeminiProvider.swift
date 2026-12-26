@@ -134,8 +134,9 @@ enum AntigravityCLI {
         return .unexpected(line.isEmpty ? "agy exited without a usage report" : "agy usage: \(line.prefix(200))")
     }
 
-    /// Runs `agy usage --json` in a private empty directory, with stdin closed and stderr in a file
-    /// there (so a chatty stderr can't block stdout), and kills the process group if it hangs.
+    /// Runs `agy usage --json` in a private empty directory, with logging off (agy otherwise keeps a
+    /// log file per run), stdin closed and stderr in a file there (so a chatty stderr can't block
+    /// stdout), and kills the process group if it hangs.
     static func runUsage(executable: String, timeout: TimeInterval = 45) throws -> Data {
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tinybar-agy-\(UUID().uuidString)", isDirectory: true)
@@ -148,7 +149,8 @@ enum AntigravityCLI {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["usage", "--json"]
+        // The log flag is a global one, so it has to come before the subcommand.
+        process.arguments = ["--log-file", "/dev/null", "usage", "--json"]
         process.currentDirectoryURL = workDir
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = Paths.cliPATH(inherited: env["PATH"])
