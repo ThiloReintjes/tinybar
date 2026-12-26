@@ -183,7 +183,7 @@ private func withCLI(_ body: String, test: (String, URL) throws -> Void) throws 
 struct ProviderProcessTests {
     @Test func antigravityRunsUsageSubcommandAndMapsStderrFailures() throws {
         try withCLI("""
-        [ "$*" = "usage --json" ] || exit 1
+        [ "$*" = "--log-file /dev/null usage --json" ] || exit 1
         echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75}]}]}}}'
         """) { executable, _ in
             let output = try AntigravityCLI.runUsage(executable: executable, timeout: 5)
